@@ -1,0 +1,111 @@
+// Salud Familiar — © Bonmen Systems
+// Reglas de seguridad de Firestore.
+//  - Cada familia solo ve lo suyo.
+//  - Administrador: ve y edita todo su grupo.
+//  - Familiar: solo ve y edita los registros de los perfiles a los que está ligada su cuenta
+//    (campo "cuentas" de cada registro). Los médicos son un directorio compartido del grupo.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function autenticado() { return request.auth != null; }
+    function yo() { return request.auth.uid; }
+    function familia(fid) { return get(/databases/$(database)/documents/familias/$(fid)).data; }
+    function familiaDespues(fid) { return getAfter(/databases/$(database)/documents/familias/$(fid)).data; }
+    function admins(f) { return f.get('admins', [f.creador]); }
+    function esMiembro(fid) { return autenticado() && yo() in familia(fid).miembros; }
+    function esAdmin(fid) { return autenticado() && yo() in admins(familia(fid)); }
+    function suyo(datos) { return yo() in datos.cuentas; }
+    function perfil(fid, pid) { return get(/databases/$(database)/documents/familias/$(fid)/perfiles/$(pid)).data; }
+    // El registro pertenece a un perfil del familiar y lleva exactamente las cuentas de ese perfil
+    function registroValido(fid, d) {
+      return suyo(d) && suyo(perfil(fid, d.perfilId));
+    }
+    // Agregarse uno mismo (y nada más) a una lista
+    function soloMeAgrego(antes, despues) {
+      return despues.hasAll(antes) && despues.size() == antes.size() + 1 && yo() in despues;
+    }
+
+    match /usuarios/{uid} {
+      allow read, write: if autenticado() && yo() == uid;
+    }
+
+    // Códigos: tipo "admin" (acceso total) o "perfil" (liga la cuenta a un familiar)
+    match /codigos/{codigo} {
+      allow get: if autenticado();
+      allow list: if false;
+      allow create: if autenticado()
+        && request.resource.data.keys().hasOnly(['familiaId', 'perfilId', 'tipo'])
+        && yo() in admins(familiaDespues(request.resource.data.familiaId));
+      allow delete: if autenticado() && yo() in admins(familia(resource.data.familiaId));
+      allow update: if false;
+    }
+
+    match /familias/{fid} {
+      allow create: if autenticado()
+        && request.resource.data.creador == yo()
+        && request.resource.data.miembros == [yo()]
+        && request.resource.data.admins == [yo()];
+
+      allow read: if esMiembro(fid);
+
+      allow update: if esAdmin(fid)
+        // Un familiar puede salirse (quitarse de miembros)
+        || (esMiembro(fid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros', 'admins'])
+            && !(yo() in request.resource.data.miembros)
+            && !(yo() in admins(request.resource.data)))
+        // Unirse con código personal (solo se agrega a miembros)
+        || (autenticado()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros'])
+            && soloMeAgrego(resource.data.miembros, request.resource.data.miembros))
+        // Unirse con código de administrador (se agrega a miembros y administradores)
+        || (autenticado()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros', 'admins'])
+            && soloMeAgrego(resource.data.miembros, request.resource.data.miembros)
+            && soloMeAgrego(admins(resource.data), request.resource.data.admins));
+
+      allow delete: if false;
+
+      match /perfiles/{pid} {
+        allow read: if esAdmin(fid) || (esMiembro(fid) && suyo(resource.data));
+        allow create, delete: if esAdmin(fid);
+        allow update: if esAdmin(fid)
+          // El familiar edita sus datos, pero no quién tiene acceso
+          || (esMiembro(fid) && suyo(resource.data)
+              && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['cuentas', 'cuentasInfo', 'codigo']))
+          // Ligarse con el código personal (en el mismo lote en que se une a la familia)
+          || (autenticado()
+              && yo() in familiaDespues(fid).miembros
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cuentas', 'cuentasInfo'])
+              && soloMeAgrego(resource.data.get('cuentas', []), request.resource.data.cuentas));
+      }
+
+      match /medicos/{id} {
+        allow read, write: if esMiembro(fid);
+      }
+
+      match /{coleccion}/{id} {
+        allow read: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+          && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data)));
+        allow create: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+          && (esAdmin(fid) || (esMiembro(fid) && registroValido(fid, request.resource.data)));
+        allow update: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+          && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data) && registroValido(fid, request.resource.data)));
+        allow delete: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+          && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data)));
+
+        // Partes de los archivos de recetas y estudios
+        match /partes/{n} {
+          allow read: if coleccion == 'documentos'
+            && (esAdmin(fid) || (esMiembro(fid) && suyo(get(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
+          allow create: if coleccion == 'documentos'
+            && (esAdmin(fid) || (esMiembro(fid) && suyo(getAfter(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
+          allow delete: if coleccion == 'documentos'
+            && (esAdmin(fid) || (esMiembro(fid) && suyo(get(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
+          allow update: if false;
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1185 @@
+/* Salud Familiar (versión web) — © Bonmen Systems. Todos los derechos reservados.
+ * Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito de Bonmen Systems.
+ * Contacto: julio@bonmensystems.com
+ */
+import { firebaseConfig, dominiosPermitidos } from './config.js';
+
+const VERSION = '1.0.0';
+const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
+const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
+const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
+const CHECKLIST_BASE = ['Identificación / seguro médico', 'Estudios anteriores', 'Orden médica'];
+const AVISOS_CITA = [[10080, '1 semana antes'], [1440, '1 día antes'], [180, '3 horas antes'], [60, '1 hora antes'], [30, '30 minutos antes'], [0, 'A la hora de la cita']];
+const TIPOS_DOC = ['Receta', 'Estudio', 'Análisis', 'Otro'];
+const TIPOS_SANGRE = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const TIPOS_MEDICION = ['Peso (kg)', 'Presión arterial', 'Glucosa (mg/dL)', 'Temperatura (°C)', 'Talla (cm)', 'Otro'];
+const MAX_ARCHIVO = 6 * 1024 * 1024;
+
+// ======================================================================= Estado
+
+const S = {
+  usuario: null, cargando: true, fid: null, familia: null, esAdmin: false,
+  perfiles: [], medicos: [], citas: [], medicamentos: [], mediciones: [], documentos: [], tomas: [],
+  vista: 'inicio', param: '', filtro: '', pestanaCitas: 0, buscar: '', verInactivos: false, filtroTipoDoc: '', buscarMedico: ''
+};
+let D = null;
+let dejarDeEscuchar = null;
+let nombreRegistro = '';
+const raiz = document.getElementById('raiz');
+
+// ======================================================================= Utilidades
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (sel, base = document) => base.querySelector(sel);
+const $$ = (sel, base = document) => [...base.querySelectorAll(sel)];
+const LOC = 'es-MX';
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtFecha = (ms) => ms ? cap(new Date(ms).toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })) : '';
+const fmtHora = (ms) => new Date(ms).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit', hour12: false });
+const fmtFechaHora = (ms) => ms ? `${fmtFecha(ms)} · ${fmtHora(ms)}` : '';
+const pad = (n) => String(n).padStart(2, '0');
+const inicioDia = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const sumarDias = (ms, n) => { const d = new Date(ms); d.setDate(d.getDate() + n); return d.getTime(); };
+const claveDia = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const aInputFecha = (ms) => ms ? claveDia(ms) : '';
+const aInputHora = (ms) => ms ? `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}` : '';
+const deInputs = (f, h) => { if (!f) return 0; const [y, m, d] = f.split('-').map(Number); const [hh, mm] = (h || '12:00').split(':').map(Number); return new Date(y, m - 1, d, hh, mm).getTime(); };
+const minutosDe = (h) => { const [a, b] = String(h).split(':').map(Number); return (a || 0) * 60 + (b || 0); };
+const idToma = (medId, dia, hora) => `${medId}_${dia}_${String(hora).replace(':', '')}`;
+const iniciales = (n) => { const p = String(n || '?').trim().split(/\s+/); return (p.length > 1 ? p[0][0] + p[1][0] : p[0].slice(0, 2)).toUpperCase(); };
+const perfil = (id) => S.perfiles.find((p) => p.id === id);
+const nombreDe = (id) => perfil(id)?.nombre || 'Sin asignar';
+const colorDe = (id) => perfil(id)?.color || '#64748B';
+const medico = (id) => S.medicos.find((m) => m.id === id);
+/** Cada registro guarda qué cuentas pueden verlo (las del perfil al que pertenece). */
+const cuentasDe = (perfilId) => [...(perfil(perfilId)?.cuentas || [])].sort();
+const conCuentas = (obj) => ({ ...obj, cuentas: cuentasDe(obj.perfilId) });
+const guardarReg = (coleccion, id, obj) => D.guardar(S.fid, coleccion, id, conCuentas(obj));
+const porNombre = (a, b) => (a.nombre || '').localeCompare(b.nombre || '', LOC);
+function edad(ms) {
+  if (!ms) return '';
+  const n = new Date(ms), h = new Date();
+  let a = h.getFullYear() - n.getFullYear();
+  if (h.getMonth() < n.getMonth() || (h.getMonth() === n.getMonth() && h.getDate() < n.getDate())) a--;
+  return a <= 0 ? 'menos de 1 año' : `${a} años`;
+}
+function cuenta(ms) {
+  const dias = Math.round((inicioDia(ms) - inicioDia(Date.now())) / 864e5);
+  if (ms < Date.now() - 2 * 36e5) return ['Vencida', 'rojo'];
+  if (dias <= 0) return ['Hoy', 'ambar'];
+  if (dias === 1) return ['Mañana', 'ambar'];
+  return [`En ${dias} días`, 'azul'];
+}
+
+const P = {
+  home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
+  evento: 'M17 12h-5v5h5v-5zM16 1v2H8V1H6v2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2h-1V1h-2zm3 18H5V8h14v11z',
+  pastilla: 'M4.22 11.29l7.07-7.07a5 5 0 017.07 7.07l-7.07 7.07a5 5 0 01-7.07-7.07zm1.41 1.42a3 3 0 004.24 4.24l3.54-3.54-4.24-4.24-3.54 3.54z',
+  grupo: 'M16 11a3 3 0 100-6 3 3 0 000 6zm-8 0a3 3 0 100-6 3 3 0 000 6zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
+  mas: 'M6 10a2 2 0 100 4 2 2 0 000-4zm12 0a2 2 0 100 4 2 2 0 000-4zm-6 0a2 2 0 100 4 2 2 0 000-4z',
+  add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  cerrar: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  atras: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
+  editar: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  borrar: 'M6 19a2 2 0 002 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
+  tel: 'M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.57a1 1 0 01-.25 1.02l-2.2 2.2z',
+  lugar: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 010-5 2.5 2.5 0 010 5z',
+  ok: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+  campana: 'M12 22a2 2 0 002-2h-4a2 2 0 002 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4a1.5 1.5 0 00-3 0v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z',
+  compartir: 'M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A3 3 0 1015 5c0 .24.04.47.09.7L8.04 9.81A3 3 0 103 12a3 3 0 005.04 2.19l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 102.92-2.92z',
+  alarma: 'M17 13h-4v4h-2v-4H7v-2h4V7h2v4h4v2zM19 3h-1V1h-2v2H8V1H6v2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V8h14v11z',
+  bajar: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
+  doc: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z',
+  hospital: 'M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm-1 11h-4v4h-4v-4H6v-4h4V6h4v4h4v4z',
+  ajustes: 'M19.14 12.94a7.5 7.5 0 000-1.88l2.03-1.58a.5.5 0 00.12-.61l-1.92-3.32a.5.5 0 00-.59-.22l-2.39.96a7 7 0 00-1.63-.94l-.36-2.54A.5.5 0 0013.92 2h-3.84a.5.5 0 00-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 00-.59.22L2.69 8.48a.5.5 0 00.12.61l2.03 1.58a7.5 7.5 0 000 1.88l-2.03 1.58a.5.5 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.05.24.25.42.5.42h3.84c.25 0 .45-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 00-.12-.61l-2.03-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z',
+  info: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z',
+  reloj: 'M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
+  camara: 'M12 15.2a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4zM9 2L7.17 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2h-3.17L15 2H9z',
+  clip: 'M16.5 6v11.5a4 4 0 01-8 0V5a2.5 2.5 0 015 0v10.5a1 1 0 01-2 0V6H10v9.5a2.5 2.5 0 005 0V5a4 4 0 00-8 0v12.5a5.5 5.5 0 0011 0V6h-1.5z',
+  chat: 'M20 2H4a2 2 0 00-2 2v18l4-4h14a2 2 0 002-2V4a2 2 0 00-2-2z',
+  abrir: 'M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  candado: 'M18 8h-1V6a5 5 0 00-10 0v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zm-6 9a2 2 0 110-4 2 2 0 010 4zm3.1-9H8.9V6a3.1 3.1 0 016.2 0v2z',
+  copiar: 'M16 1H4a2 2 0 00-2 2v14h2V3h12V1zm3 4H8a2 2 0 00-2 2v14a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2zm0 16H8V7h11v14z'
+};
+const I = (n, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+const LOGO = `<svg class="logo" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#0B5FA5"/><rect x="28" y="36" width="52" height="40" rx="4" fill="#fff"/><path d="M32 36h44a4 4 0 0 1 4 4v6H28v-6a4 4 0 0 1 4-4z" fill="#13A89E"/><rect x="40" y="31" width="4" height="9" fill="#fff"/><rect x="64" y="31" width="4" height="9" fill="#fff"/><path d="M50 51h8v7h7v8h-7v7h-8v-7h-7v-8h7z" fill="#E53950"/></svg>`;
+const PIE = `<div class="pie">© Bonmen Systems · Todos los derechos reservados</div>`;
+
+let toastTimer;
+function aviso(msg) {
+  let t = $('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.remove('oculto');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('oculto'), 3000);
+}
+
+function traducirError(e) {
+  const m = String(e?.code || e?.message || e);
+  if (/invalid-credential|wrong-password|invalid-login/.test(m)) return 'Correo o contraseña incorrectos.';
+  if (/user-not-found/.test(m)) return 'No existe una cuenta con ese correo.';
+  if (/email-already-in-use/.test(m)) return 'Ese correo ya tiene cuenta. Entra con tu contraseña.';
+  if (/invalid-email/.test(m)) return 'El correo no es válido.';
+  if (/weak-password/.test(m)) return 'La contraseña debe tener al menos 6 caracteres.';
+  if (/network|unavailable|offline/i.test(m)) return 'Sin conexión a internet.';
+  if (/permission/i.test(m)) return 'Sin permiso. Revisa las reglas de Firestore.';
+  if (/too-many-requests/.test(m)) return 'Demasiados intentos. Espera unos minutos.';
+  return e?.message || 'Ocurrió un error.';
+}
+
+function descargar(nombre, contenido, tipo) {
+  const url = URL.createObjectURL(contenido instanceof Blob ? contenido : new Blob([contenido], { type: tipo }));
+  const a = document.createElement('a'); a.href = url; a.download = nombre;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+const abrirExterno = (url) => window.open(url, '_blank', 'noopener');
+const compartirTexto = (txt) => {
+  if (navigator.share) navigator.share({ title: 'Salud Familiar', text: txt }).catch(() => {});
+  else abrirExterno('https://wa.me/?text=' + encodeURIComponent(txt));
+};
+const urlTel = (t) => 'tel:' + String(t).replace(/[^\d+]/g, '');
+const urlWa = (t, texto = '') => { let n = String(t || '').replace(/\D/g, ''); if (n.length === 10) n = '52' + n; return `https://wa.me/${n}${texto ? '?text=' + encodeURIComponent(texto) : ''}`; };
+const urlMapa = (dir) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(dir);
+const nombreArchivo = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 _.-]/g, '').trim().replace(/\s+/g, '_') || 'archivo';
+
+// ======================================================================= Calendario (alarmas que suenan con la app cerrada)
+
+const utc = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+const zona = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Mexico_City';
+const icsTexto = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, (c) => '\\' + c);
+
+function textoCita(c) {
+  const m = medico(c.medicoId);
+  return [
+    `Paciente: ${nombreDe(c.perfilId)}`,
+    m ? `Médico: ${m.nombre}${m.especialidad ? ' (' + m.especialidad + ')' : ''}` : '',
+    m?.telefono ? `Tel: ${m.telefono}` : '',
+    (c.checklist || []).length ? `Llevar: ${c.checklist.map((x) => x.texto).join(', ')}` : '',
+    c.notas ? `Notas: ${c.notas}` : ''
+  ].filter(Boolean).join('\n');
+}
+
+function gcalCita(c) {
+  const p = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `Cita: ${nombreDe(c.perfilId)}${c.motivo ? ' · ' + c.motivo : ''}`,
+    dates: `${utc(c.fecha)}/${utc(c.fecha + 36e5)}`,
+    details: textoCita(c), location: c.lugar || '', ctz: zona()
+  });
+  return 'https://calendar.google.com/calendar/render?' + p.toString();
+}
+
+function icsCita(c) {
+  const alarmas = (c.avisos || [60]).map((m) => `BEGIN:VALARM\r\nTRIGGER:-PT${m}M\r\nACTION:DISPLAY\r\nDESCRIPTION:Cita médica\r\nEND:VALARM`).join('\r\n');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bonmen Systems//Salud Familiar//ES', 'BEGIN:VEVENT',
+    `UID:cita-${c.id}@saludfamiliar`, `DTSTAMP:${utc(Date.now())}`, `DTSTART:${utc(c.fecha)}`, `DTEND:${utc(c.fecha + 36e5)}`,
+    `SUMMARY:${icsTexto(`Cita: ${nombreDe(c.perfilId)}${c.motivo ? ' · ' + c.motivo : ''}`)}`,
+    `DESCRIPTION:${icsTexto(textoCita(c))}`, `LOCATION:${icsTexto(c.lugar)}`, alarmas, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  descargar(`Cita_${nombreArchivo(nombreDe(c.perfilId))}_${claveDia(c.fecha)}.ics`, ics, 'text/calendar');
+}
+
+function primeraToma(m, h) {
+  let base = Math.max(inicioDia(Date.now()), m.inicio ? inicioDia(m.inicio) : 0);
+  let t = base + minutosDe(h) * 6e4;
+  if (t < Date.now()) t = sumarDias(base, 1) + minutosDe(h) * 6e4;
+  return t;
+}
+const reglaMed = (m) => 'RRULE:FREQ=DAILY' + (m.fin ? `;UNTIL=${utc(sumarDias(inicioDia(m.fin), 1) - 1000)}` : '');
+
+function gcalMed(m, h) {
+  const t = primeraToma(m, h);
+  const p = new URLSearchParams({
+    action: 'TEMPLATE', text: `💊 ${m.nombre} · ${nombreDe(m.perfilId)}`,
+    dates: `${utc(t)}/${utc(t + 10 * 6e4)}`, details: [m.dosis, m.indicaciones].filter(Boolean).join('\n'),
+    recur: reglaMed(m), ctz: zona()
+  });
+  return 'https://calendar.google.com/calendar/render?' + p.toString();
+}
+
+function icsMed(m) {
+  const eventos = (m.horarios || []).map((h) => {
+    const t = primeraToma(m, h);
+    return ['BEGIN:VEVENT', `UID:med-${m.id}-${h.replace(':', '')}@saludfamiliar`, `DTSTAMP:${utc(Date.now())}`,
+      `DTSTART:${utc(t)}`, `DTEND:${utc(t + 10 * 6e4)}`, reglaMed(m),
+      `SUMMARY:${icsTexto(`${m.nombre} · ${nombreDe(m.perfilId)}`)}`, `DESCRIPTION:${icsTexto([m.dosis, m.indicaciones].filter(Boolean).join(' · '))}`,
+      'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY', 'DESCRIPTION:Hora del medicamento', 'END:VALARM', 'END:VEVENT'].join('\r\n');
+  });
+  if (!eventos.length) { aviso('Agrega al menos un horario'); return; }
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bonmen Systems//Salud Familiar//ES', ...eventos, 'END:VCALENDAR'].join('\r\n');
+  descargar(`Medicamento_${nombreArchivo(m.nombre)}.ics`, ics, 'text/calendar');
+}
+
+function waCita(c) {
+  const m = medico(c.medicoId);
+  const txt = [`🏥 *Cita médica*`, `👤 ${nombreDe(c.perfilId)}`, c.motivo ? `🩺 ${c.motivo}` : '', m ? `👨‍⚕️ ${m.nombre}` : '',
+    `📅 ${fmtFechaHora(c.fecha)} h`, c.lugar ? `📍 ${c.lugar}` : '',
+    (c.checklist || []).length ? `📋 Llevar: ${c.checklist.map((x) => x.texto).join(', ')}` : '', c.notas ? `📝 ${c.notas}` : '']
+    .filter(Boolean).join('\n');
+  abrirExterno('https://wa.me/?text=' + encodeURIComponent(txt));
+}
+
+// ======================================================================= Avisos en el navegador (con la app abierta)
+
+const LS = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem('sf_' + k)) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem('sf_' + k, JSON.stringify(v)); } catch { /* sin espacio */ } }
+};
+
+async function notificar(titulo, cuerpo, etiqueta) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) { await reg.showNotification(titulo, { body: cuerpo, icon: 'icon-192.png', badge: 'icon-192.png', tag: etiqueta }); return true; }
+    new Notification(titulo, { body: cuerpo, icon: 'icon-192.png' }); return true;
+  } catch { return false; }
+}
+
+function revisarAvisos() {
+  if (!S.fid) return;
+  const ahora = Date.now(), ventana = 3 * 6e4;
+  const filtro = LS.get('perfilesAvisos', []);
+  const aplica = (pid) => !filtro.length || filtro.includes(pid);
+  const hechos = new Set(LS.get('avisados', []));
+  const nuevos = [];
+  for (const c of S.citas) {
+    if (c.estado !== 'Programada' || !aplica(c.perfilId)) continue;
+    for (const min of c.avisos || []) {
+      const t = c.fecha - min * 6e4, k = `c_${c.id}_${min}`;
+      if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
+        nuevos.push(k);
+        notificar(`Cita de ${nombreDe(c.perfilId)}`, [fmtFechaHora(c.fecha), c.motivo, c.lugar].filter(Boolean).join(' · '), k);
+      }
+    }
+  }
+  const hoy = inicioDia(ahora), dia = claveDia(hoy);
+  for (const m of S.medicamentos) {
+    if (!m.activo || !aplica(m.perfilId)) continue;
+    if (m.inicio && inicioDia(m.inicio) > hoy) continue;
+    if (m.fin && inicioDia(m.fin) < hoy) continue;
+    for (const h of m.horarios || []) {
+      const t = hoy + minutosDe(h) * 6e4, k = `m_${m.id}_${dia}_${h}`;
+      if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
+        nuevos.push(k);
+        notificar(`💊 ${m.nombre} · ${nombreDe(m.perfilId)}`, [`${h} h`, m.dosis, m.indicaciones].filter(Boolean).join(' · '), k);
+      }
+    }
+  }
+  if (nuevos.length) LS.set('avisados', [...hechos, ...nuevos].slice(-400));
+}
+
+// ======================================================================= Hojas (formularios emergentes) y botón Atrás
+
+const hojas = [];
+function abrirHoja(titulo, cuerpo, alMontar) {
+  const fondo = document.createElement('div');
+  fondo.className = 'hoja-fondo';
+  fondo.innerHTML = `<div class="hoja" role="dialog" aria-modal="true" aria-label="${esc(titulo)}">
+    <div class="hoja-cab"><h2>${esc(titulo)}</h2><button class="cerrar" data-cerrar-hoja aria-label="Cerrar">${I('cerrar', '')}</button></div>
+    <div class="hoja-cuerpo">${cuerpo}</div></div>`;
+  document.body.appendChild(fondo);
+  hojas.push(fondo);
+  history.pushState({ hoja: hojas.length }, '', location.hash || '#inicio');
+  fondo.addEventListener('click', (e) => { if (e.target === fondo || e.target.closest('[data-cerrar-hoja]')) cerrarHoja(); });
+  alMontar?.(fondo);
+  return fondo;
+}
+let alCerrarHoja = null;
+function cerrarHoja() {
+  return new Promise((ok) => { alCerrarHoja = ok; history.back(); });
+}
+window.addEventListener('popstate', () => {
+  const nivel = history.state?.hoja || 0;
+  while (hojas.length > nivel) hojas.pop().remove();
+  if (alCerrarHoja) { const f = alCerrarHoja; alCerrarHoja = null; setTimeout(f, 0); }
+  leerRuta();
+});
+async function confirmar(titulo, texto, boton = 'Borrar') {
+  return new Promise((ok) => {
+    let res = false;
+    const hoja = abrirHoja(titulo, `<p>${esc(texto)}</p><div class="fila"><button class="btn crece" data-cerrar-hoja>Cancelar</button><button class="btn crece peligro" id="si">${esc(boton)}</button></div>`, (h) => {
+      $('#si', h).onclick = async () => { res = true; await cerrarHoja(); ok(true); };
+    });
+    const vigilar = () => {
+      if (res) return;
+      if (!document.body.contains(hoja)) ok(false); else window.addEventListener('popstate', vigilar, { once: true });
+    };
+    window.addEventListener('popstate', vigilar, { once: true });
+  });
+}
+
+// ======================================================================= Arranque
+
+function pantallaCompleta(html) { raiz.innerHTML = `<div class="centro">${html}</div>`; }
+
+async function iniciar() {
+  const host = location.hostname;
+  if (dominiosPermitidos.length && !dominiosPermitidos.includes(host)) {
+    pantallaCompleta(`<div class="acceso" style="text-align:center">${I('candado', 'logo')}<h2>Copia no autorizada</h2><p>${esc(AVISO_LEGAL)}</p><p>Usa la versión original de Bonmen Systems.</p></div>`);
+    return;
+  }
+  const prueba = new URLSearchParams(location.search).has('prueba') && ['localhost', '127.0.0.1'].includes(host);
+  if (prueba) {
+    D = (await import('./datos-prueba.js')).crearDatosPrueba();
+  } else if (!firebaseConfig.apiKey || firebaseConfig.apiKey.includes('PEGA_AQUI')) {
+    pantallaCompleta(`<div class="acceso">${LOGO}<h2>Falta configurar Firebase</h2><p>Abre <b>config.js</b> y pega la configuración web de tu proyecto de Firebase. Los pasos vienen en LEEME.md.</p>${PIE}</div>`);
+    return;
+  } else {
+    try {
+      D = (await import('./datos-firebase.js')).crearDatos(firebaseConfig);
+    } catch (e) {
+      pantallaCompleta(`<div class="acceso">${LOGO}<h2>Sin conexión</h2><p>La primera vez necesitas internet para cargar la app.</p><button class="btn pri" onclick="location.reload()">Reintentar</button></div>`);
+      return;
+    }
+  }
+  if ('serviceWorker' in navigator && !prueba) navigator.serviceWorker.register('sw.js').catch(() => {});
+  D.alCambiarUsuario(async (u) => {
+    S.usuario = u;
+    if (!u) { activarFamilia(null); S.cargando = false; pintar(); return; }
+    S.cargando = true;
+    const local = LS.get('familia_' + u.uid, null);
+    if (local) { activarFamilia(local); S.cargando = false; pintar(); }
+    try {
+      const datos = await D.leerUsuario(u.uid);
+      if (datos.nombre) S.usuario.nombre = datos.nombre;
+      const f = datos.familiaId || null;
+      if (f !== S.fid && (f || !local)) activarFamilia(f);
+    } catch (e) { console.warn(e); }
+    S.cargando = false;
+    pintar();
+  });
+  setInterval(revisarAvisos, 30000);
+  setInterval(() => { if (S.fid && !hojas.length && !document.activeElement?.matches('input,textarea,select')) pintarVista(); }, 60000);
+}
+
+function activarFamilia(fid) {
+  dejarDeEscuchar?.(); dejarDeEscuchar = null;
+  S.fid = fid; S.familia = null; S.esAdmin = false;
+  for (const c of ['perfiles', 'medicos', 'citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']) S[c] = [];
+  if (S.usuario) LS.set('familia_' + S.usuario.uid, fid);
+  if (!fid) return;
+  let t;
+  dejarDeEscuchar = D.escuchar(fid, S.usuario.uid, (c, datos) => {
+    if (c === 'rol') S.esAdmin = datos; else S[c] = datos;
+    clearTimeout(t); t = setTimeout(() => { pintarVista(); revisarAvisos(); sincronizarCuentas(); }, 60);
+  }, (e) => console.warn('Error al sincronizar', e));
+}
+
+/** Solo el administrador: si cambió quién tiene acceso a un familiar, actualiza sus registros. */
+const ajustesEnviados = new Set();
+function sincronizarCuentas() {
+  if (!S.esAdmin || !S.fid) return;
+  for (const c of D.COLECCIONES_PERSONALES) {
+    for (const r of S[c]) {
+      const esperado = cuentasDe(r.perfilId);
+      const actual = [...(r.cuentas || [])].sort();
+      if (esperado.join(',') === actual.join(',')) continue;
+      const k = `${c}/${r.id}:${esperado.join(',')}`;
+      if (ajustesEnviados.has(k)) continue;
+      ajustesEnviados.add(k);
+      D.ajustarCuentas(S.fid, c, r.id, esperado);
+    }
+  }
+}
+
+// ======================================================================= Pintado general
+
+let modo = '';
+function pintar() {
+  const nuevo = S.cargando && !S.fid ? 'cargando' : !S.usuario ? 'acceso' : !S.fid ? 'familia' : 'app';
+  if (nuevo === 'cargando') { modo = nuevo; pantallaCompleta('<p>Cargando…</p>'); return; }
+  if (nuevo === 'acceso') { if (modo !== 'acceso') pintarAcceso(); modo = nuevo; return; }
+  if (nuevo === 'familia') { if (modo !== 'familia') pintarFamiliaInicial(); modo = nuevo; return; }
+  if (modo !== 'app') {
+    raiz.innerHTML = `<div class="app"><header class="barra" id="cab"></header><main id="main"></main><button class="fab oculto" id="fab"></button>
+      <nav class="inferior" id="nav">${[['inicio', 'home', 'Inicio'], ['citas', 'evento', 'Citas'], ['meds', 'pastilla', 'Medicinas'], ['familia', 'grupo', 'Familia'], ['mas', 'mas', 'Más']]
+        .map(([v, i, t]) => `<button data-ir="${v}"><span class="pil">${I(i, '')}</span>${t}</button>`).join('')}</nav></div>`;
+    modo = 'app';
+    leerRuta(true);
+  }
+  pintarVista();
+}
+
+function leerRuta(forzar) {
+  const [v, p] = (location.hash.slice(1) || 'inicio').split('/');
+  if (forzar || v !== S.vista || (p || '') !== S.param) {
+    S.vista = v || 'inicio'; S.param = decodeURIComponent(p || '');
+    if (modo === 'app') { pintarVista(); window.scrollTo(0, 0); }
+  }
+}
+const ir = (v, p) => { location.hash = p ? `${v}/${encodeURIComponent(p)}` : v; };
+
+const VISTAS = {};
+const PRINCIPALES = ['inicio', 'citas', 'meds', 'familia', 'mas'];
+
+function pintarVista() {
+  if (modo !== 'app') return;
+  const main = $('#main'); if (!main) return;
+  const fn = VISTAS[S.vista] || VISTAS.inicio;
+  // Conservar el foco del buscador al repintar
+  const act = document.activeElement; const idAct = act?.id && main.contains(act) ? act.id : null;
+  const sel = idAct ? [act.selectionStart, act.selectionEnd] : null;
+  const r = fn();
+  const urgentes = S.citas.filter((c) => c.estado === 'Programada' && c.fecha > Date.now() && c.fecha - Date.now() < 864e5);
+  $('#cab').innerHTML = `${r.atras ? `<button class="btn-icono" data-atras aria-label="Atrás">${I('atras', '')}</button>` : ''}
+    <h1>${esc(r.titulo)}${r.sub ? `<span class="sub">${esc(r.sub)}</span>` : ''}</h1>
+    <button class="btn-icono" data-acc="proximas24" aria-label="Citas en las próximas 24 horas">${I('campana', '')}${urgentes.length ? `<span class="punto">${urgentes.length}</span>` : ''}</button>`;
+  main.innerHTML = r.html + PIE;
+  const fab = $('#fab');
+  if (r.fab) { fab.classList.remove('oculto'); fab.innerHTML = `${I('add', '')}${esc(r.fab[0])}`; fab.dataset.fab = r.fab[1]; }
+  else fab.classList.add('oculto');
+  const principal = PRINCIPALES.includes(S.vista) ? S.vista : ({ perfil: 'familia', medicos: 'mas', docs: 'mas', ajustes: 'mas', acerca: 'mas' }[S.vista] || '');
+  $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.ir === principal));
+  if (idAct) { const n = document.getElementById(idAct); if (n) { n.focus(); try { n.setSelectionRange(...sel); } catch { /* */ } } }
+}
+
+// ======================================================================= Acceso
+
+function pintarAcceso() {
+  let registro = false;
+  const dibujar = () => {
+    pantallaCompleta(`<form class="acceso" id="facc" novalidate>${LOGO}
+      <h2 style="text-align:center;margin:0">Salud Familiar</h2>
+      <p style="text-align:center;margin:0" class="t-chico">Citas, medicamentos y estudios de toda tu familia, sincronizados en cada celular.</p>
+      <div class="tabs"><button type="button" class="${registro ? '' : 'on'}" data-t="0">Entrar</button><button type="button" class="${registro ? 'on' : ''}" data-t="1">Crear cuenta</button></div>
+      ${registro ? `<label class="campo">Tu nombre<input id="anom" autocomplete="name" required></label>` : ''}
+      <label class="campo">Correo electrónico<input id="amail" type="email" autocomplete="email" required></label>
+      <label class="campo">Contraseña (mínimo 6)<input id="aclave" type="password" autocomplete="${registro ? 'new-password' : 'current-password'}" required></label>
+      <div class="error" id="aerr"></div>
+      <button class="btn pri ancho" id="aok">${registro ? 'Crear cuenta' : 'Entrar'}</button>
+      ${registro ? '' : `<button type="button" class="btn ancho" id="arec">Olvidé mi contraseña</button>`}
+      ${PIE}</form>`);
+    $$('.tabs button').forEach((b) => b.onclick = () => { registro = b.dataset.t === '1'; dibujar(); });
+    $('#arec')?.addEventListener('click', async () => {
+      const email = $('#amail').value;
+      if (!email) { $('#aerr').textContent = 'Escribe tu correo para enviarte el enlace.'; return; }
+      try { await D.recuperar(email); $('#aerr').textContent = 'Te enviamos un correo para cambiar tu contraseña.'; }
+      catch (e) { $('#aerr').textContent = traducirError(e); }
+    });
+    $('#facc').onsubmit = async (e) => {
+      e.preventDefault();
+      const nombre = $('#anom')?.value || '', email = $('#amail').value, clave = $('#aclave').value;
+      if (!email || clave.length < 6 || (registro && !nombre.trim())) { $('#aerr').textContent = 'Completa todos los datos (contraseña de al menos 6 caracteres).'; return; }
+      $('#aok').disabled = true; $('#aerr').textContent = '';
+      try { if (registro) { nombreRegistro = nombre.trim(); await D.registrar(nombre, email, clave); if (S.usuario && !S.usuario.nombre) S.usuario.nombre = nombreRegistro; } else await D.entrar(email, clave); }
+      catch (err) { $('#aerr').textContent = traducirError(err); $('#aok').disabled = false; }
+    };
+  };
+  dibujar();
+}
+
+function pintarFamiliaInicial() {
+  pantallaCompleta(`<div class="acceso">${LOGO}
+    <h2 style="text-align:center;margin:0">Tu grupo familiar</h2>
+    <p class="t-chico" style="text-align:center;margin:0">Para compartir la información, todos deben estar en el mismo grupo.</p>
+    <form class="tarjeta" id="fcrear" style="display:flex;flex-direction:column;gap:.7rem">
+      <div class="t-titulo">Crear un grupo nuevo</div>
+      <label class="campo">Nombre del grupo<input id="fnom" placeholder="Familia Bonilla" required></label>
+      <button class="btn pri">Crear grupo</button></form>
+    <form class="tarjeta" id="funir" style="display:flex;flex-direction:column;gap:.7rem">
+      <div class="t-titulo">Unirme con un código</div>
+      <div class="t-chico">Escribe el código que te mandó el administrador del grupo.</div>
+      <label class="campo">Código de 6 caracteres<input id="fcod" maxlength="6" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.2em" required></label>
+      <button class="btn pri">Unirme</button></form>
+    <div class="error" id="ferr"></div>
+    <button class="btn" id="fsalir">Cerrar sesión</button>${PIE}</div>`);
+  const ejecutar = async (fn) => {
+    $('#ferr').textContent = ''; $$('.acceso button').forEach((b) => b.disabled = true);
+    try { const fid = await fn(); activarFamilia(fid); pintar(); }
+    catch (e) { $('#ferr').textContent = traducirError(e); $$('.acceso button').forEach((b) => b.disabled = false); }
+  };
+  $('#fcrear').onsubmit = (e) => { e.preventDefault(); const n = $('#fnom').value.trim(); if (n) ejecutar(() => D.crearFamilia(S.usuario.uid, S.usuario.email, n, S.usuario.nombre || nombreRegistro || S.usuario.email)); };
+  $('#funir').onsubmit = (e) => { e.preventDefault(); const c = $('#fcod').value.trim(); if (c.length === 6) ejecutar(() => D.unirse(S.usuario.uid, S.usuario.email, c)); else $('#ferr').textContent = 'El código tiene 6 caracteres.'; };
+  $('#fsalir').onclick = () => D.salir();
+}
+
+// ======================================================================= Piezas reutilizables
+
+const chipsPerfiles = (sel, acc = 'filtro') => `<div class="chips">
+  <button class="chip ${sel ? '' : 'on'}" data-acc="${acc}" data-id="">Todos</button>
+  ${[...S.perfiles].sort(porNombre).map((p) => `<button class="chip ${sel === p.id ? 'on' : ''}" data-acc="${acc}" data-id="${esc(p.id)}"><span class="av" style="--color:${esc(p.color || '#0B5FA5')}">${esc(iniciales(p.nombre))}</span>${esc((p.nombre || '').split(' ')[0])}</button>`).join('')}
+</div>`;
+
+const opcionesPerfiles = (sel) => [...S.perfiles].sort(porNombre).map((p) => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</option>`).join('');
+const opcionesMedicos = (sel) => `<option value="">— Sin médico —</option>` + [...S.medicos].sort(porNombre).map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.nombre)}${m.especialidad ? ` (${esc(m.especialidad)})` : ''}</option>`).join('');
+
+function tarjetaCita(c, completa = true) {
+  const m = medico(c.medicoId);
+  const [cuentaTxt, cuentaCls] = cuenta(c.fecha);
+  const lista = c.checklist || [];
+  const hechos = lista.filter((x) => x.hecho).length;
+  const prog = c.estado === 'Programada';
+  return `<article class="tarjeta franja" style="--color:${esc(colorDe(c.perfilId))}">
+    <div class="fila arriba">
+      <span class="av ch" style="--color:${esc(colorDe(c.perfilId))}">${esc(iniciales(nombreDe(c.perfilId)))}</span>
+      <div class="crece"><div class="t-chico">${esc(nombreDe(c.perfilId))}</div>
+        <div class="t-titulo">${esc(c.motivo || 'Cita médica')}</div></div>
+      ${prog ? `<span class="eti ${cuentaCls}">${cuentaTxt}</span>` : `<span class="eti ${c.estado === 'Cancelada' ? 'rojo' : 'verde'}">${esc(c.estado)}</span>`}
+    </div>
+    <div style="margin-top:.5rem;display:flex;flex-direction:column;gap:.2rem">
+      <div>${I('evento')} ${esc(fmtFechaHora(c.fecha))}</div>
+      ${m ? `<div class="t-chico">${I('hospital')} ${esc(m.nombre)}${m.especialidad ? ' · ' + esc(m.especialidad) : ''}</div>` : ''}
+      ${c.lugar ? `<a href="${esc(urlMapa(c.lugar))}" target="_blank" rel="noopener" class="t-chico">${I('lugar')} ${esc(c.lugar)}</a>` : ''}
+    </div>
+    ${completa && prog && lista.length ? `<div class="caja" style="margin-top:.6rem">
+      <div class="fila"><span class="crece" style="font-weight:600">Preparación</span><span class="t-chico">${hechos}/${lista.length} listos</span></div>
+      <div class="progreso"><div style="width:${Math.round((hechos / lista.length) * 100)}%"></div></div>
+      ${lista.map((x, i) => `<label class="check"><input type="checkbox" data-cambio="checkCita" data-id="${esc(c.id)}" data-i="${i}" ${x.hecho ? 'checked' : ''}><span class="${x.hecho ? 'tachado' : ''}">${esc(x.texto)}</span></label>`).join('')}
+    </div>` : ''}
+    ${completa && c.notas ? `<div class="caja" style="margin-top:.5rem"><b>Notas:</b> ${esc(c.notas)}</div>` : ''}
+    ${completa && c.diagnostico ? `<div class="caja" style="margin-top:.5rem"><b>Diagnóstico:</b> ${esc(c.diagnostico)}</div>` : ''}
+    ${completa && c.indicaciones ? `<div class="caja" style="margin-top:.5rem;background:var(--sec-claro)"><b>Indicaciones:</b> ${esc(c.indicaciones)}</div>` : ''}
+    ${completa ? `<div class="acciones">
+      ${prog ? `<button class="btn chico ok" data-acc="completar" data-id="${esc(c.id)}">${I('ok')}Completar</button>
+        <a class="btn chico" href="${esc(gcalCita(c))}" target="_blank" rel="noopener" title="Crear alarma en Google Calendar">${I('alarma')}Alarma</a>
+        <button class="btn chico" data-acc="icsCita" data-id="${esc(c.id)}" title="Descargar para tu calendario">${I('bajar')}.ics</button>`
+      : `<button class="btn chico" data-acc="seguimiento" data-id="${esc(c.id)}">${I('add')}Seguimiento</button>`}
+      ${m?.telefono ? `<a class="btn chico" href="${esc(urlTel(m.telefono))}">${I('tel')}Llamar</a>` : ''}
+      <button class="btn chico" data-acc="waCita" data-id="${esc(c.id)}">${I('chat')}WhatsApp</button>
+      <button class="btn chico" data-acc="cita" data-id="${esc(c.id)}">${I('editar')}Editar</button>
+    </div>` : ''}
+  </article>`;
+}
+
+function tarjetaMed(m) {
+  return `<article class="tarjeta franja click" style="--color:${esc(colorDe(m.perfilId))}" data-acc="med" data-id="${esc(m.id)}">
+    <div class="fila"><span style="color:var(--sec)">${I('pastilla')}</span>
+      <div class="crece"><div class="t-titulo">${esc(m.nombre)}${m.dosis ? ` · <span style="font-weight:400">${esc(m.dosis)}</span>` : ''}</div>
+      <div class="t-chico">${esc(nombreDe(m.perfilId))}${(m.horarios || []).length ? ' · ' + [...m.horarios].sort().join(', ') + ' h' : ''}${m.fin ? ' · hasta ' + esc(fmtFecha(m.fin)) : ''}</div></div>
+      ${m.activo === false ? '<span class="eti gris">Terminado</span>' : ''}
+    </div></article>`;
+}
+
+function tarjetaDoc(d) {
+  return `<article class="tarjeta click" data-acc="verDoc" data-id="${esc(d.id)}"><div class="fila">
+    <span style="color:var(--pri)">${I('doc')}</span>
+    <div class="crece"><div class="t-titulo">${esc(d.titulo || d.tipo)}</div><div class="t-chico">${esc(nombreDe(d.perfilId))} · ${esc(fmtFecha(d.fecha))}</div></div>
+    <span class="eti">${esc(d.tipo)}</span></div></article>`;
+}
+
+const tomasDeHoy = (filtro) => {
+  const hoy = inicioDia(Date.now());
+  return S.medicamentos.filter((m) => m.activo !== false && (!filtro || m.perfilId === filtro) &&
+      (!m.inicio || inicioDia(m.inicio) <= hoy) && (!m.fin || inicioDia(m.fin) >= hoy))
+    .flatMap((m) => (m.horarios || []).map((h) => ({ m, h })))
+    .sort((a, b) => minutosDe(a.h) - minutosDe(b.h));
+};
+
+// ======================================================================= Vistas
+
+VISTAS.inicio = () => {
+  const ahora = Date.now(), dia = claveDia(ahora);
+  const prox = S.citas.filter((c) => c.estado === 'Programada' && c.fecha >= ahora - 2 * 36e5 && (!S.filtro || c.perfilId === S.filtro)).sort((a, b) => a.fecha - b.fecha);
+  const en24 = prox.filter((c) => c.fecha - ahora < 864e5);
+  const hechas = new Set(S.tomas.filter((t) => t.dia === dia).map((t) => t.id));
+  const tomas = tomasDeHoy(S.filtro);
+  const nombre = (S.usuario?.nombre || '').split(' ')[0];
+  return {
+    titulo: S.familia?.nombre || 'Salud Familiar', sub: S.esAdmin ? 'Administrador · ves a toda la familia' : 'Ves solo tu información',
+    fab: ['Cita', 'cita', ''],
+    html: `<div><p class="t-grande">Hola${nombre ? ', ' + esc(nombre) : ''}</p><div class="t-chico">${esc(fmtFecha(ahora))}</div></div>
+      ${en24.length ? `<div class="aviso">${I('reloj')}<div><b>${en24.length === 1 ? 'Cita en menos de 24 horas' : `${en24.length} citas en menos de 24 horas`}</b><br>${esc(nombreDe(en24[0].perfilId))} · ${esc(fmtFechaHora(en24[0].fecha))}</div></div>` : ''}
+      ${chipsPerfiles(S.filtro)}
+      <div class="t-seccion"><span class="crece">Próximas citas</span><button class="btn chico" data-ir="citas">Ver todas</button></div>
+      ${prox.length ? prox.slice(0, 4).map((c) => tarjetaCita(c, false).replace('<article class="tarjeta franja"', `<article class="tarjeta franja click" data-acc="cita" data-id="${esc(c.id)}"`)).join('') : '<div class="vacio">No hay citas programadas. Toca «Cita» para agregar.</div>'}
+      <div class="t-seccion">Medicamentos de hoy</div>
+      ${tomas.length ? tomas.map(({ m, h }) => { const id = idToma(m.id, dia, h); const ok = hechas.has(id); return `<div class="tarjeta"><label class="fila" style="cursor:pointer">
+        <span class="hora">${esc(h)}</span><div class="crece"><div class="t-titulo ${ok ? 'tachado' : ''}">${esc(m.nombre)}${m.dosis ? ' · ' + esc(m.dosis) : ''}</div><div class="t-chico">${esc(nombreDe(m.perfilId))}</div></div>
+        <input type="checkbox" style="width:1.5rem;height:1.5rem;accent-color:var(--pri)" data-cambio="toma" data-id="${esc(m.id)}" data-h="${esc(h)}" ${ok ? 'checked' : ''} aria-label="Ya se tomó"></label></div>`; }).join('') : '<div class="vacio">No hay tomas programadas para hoy.</div>'}`
+  };
+};
+
+VISTAS.citas = () => {
+  const ahora = Date.now(), q = S.buscar.toLowerCase();
+  const prox = S.pestanaCitas === 0;
+  const lista = S.citas.filter((c) => (!S.filtro || c.perfilId === S.filtro) &&
+      (prox ? c.estado === 'Programada' && c.fecha >= ahora - 2 * 36e5 : c.estado !== 'Programada' || c.fecha < ahora - 2 * 36e5) &&
+      (!q || [c.motivo, c.lugar, c.notas, nombreDe(c.perfilId), medico(c.medicoId)?.nombre].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => prox ? a.fecha - b.fecha : b.fecha - a.fecha);
+  return {
+    titulo: 'Citas', fab: ['Cita', 'cita', ''],
+    html: `<div class="tabs"><button class="${prox ? 'on' : ''}" data-acc="pestana" data-id="0">Próximas</button><button class="${prox ? '' : 'on'}" data-acc="pestana" data-id="1">Historial</button></div>
+      ${chipsPerfiles(S.filtro)}
+      <input class="buscar" id="buscarCitas" type="search" placeholder="Buscar por motivo, médico o lugar" value="${esc(S.buscar)}" data-input="buscar">
+      ${lista.length ? lista.map((c) => tarjetaCita(c)).join('') : `<div class="vacio">${prox ? 'Sin citas próximas.' : 'Sin citas anteriores. Al completar una cita aparecerá aquí con su diagnóstico.'}</div>`}`
+  };
+};
+
+VISTAS.meds = () => {
+  const lista = S.medicamentos.filter((m) => (!S.filtro || m.perfilId === S.filtro) && (S.verInactivos || m.activo !== false))
+    .sort((a, b) => nombreDe(a.perfilId).localeCompare(nombreDe(b.perfilId), LOC) || porNombre(a, b));
+  return {
+    titulo: 'Medicamentos', fab: ['Medicamento', 'med', ''],
+    html: `${chipsPerfiles(S.filtro)}
+      <label class="check"><input type="checkbox" data-cambio="verInactivos" ${S.verInactivos ? 'checked' : ''}>Mostrar tratamientos terminados</label>
+      ${lista.length ? lista.map(tarjetaMed).join('') : '<div class="vacio">Sin medicamentos. Toca «Medicamento» para agregar.</div>'}`
+  };
+};
+
+VISTAS.familia = () => {
+  const f = S.familia;
+  return {
+    titulo: 'Familia', sub: S.esAdmin ? 'Administrador' : '', fab: S.esAdmin ? ['Familiar', 'perfilEditar', ''] : null,
+    html: `${f && S.esAdmin ? `<div class="tarjeta"><div class="t-titulo">${esc(f.nombre)}</div>
+      <div class="t-chico">${(f.miembros || []).length} cuenta(s) conectada(s) · ${(f.admins || [f.creador]).length} administrador(es)</div>
+      <div class="caja" style="margin-top:.6rem">Para invitar a un familiar, entra a su ficha y toca <b>Invitar</b>: recibirá un código personal y solo verá lo suyo.</div>
+      <div class="fila envolver" style="margin-top:.6rem"><span class="crece t-chico">Código de administrador (acceso total): <b style="letter-spacing:.12em">${esc(f.codigo)}</b></span>
+      <button class="btn chico" data-acc="invitarAdmin">${I('compartir')}Compartir</button></div></div>`
+    : f ? `<div class="caja">Grupo «${esc(f.nombre)}». Aquí ves solo tu información; el administrador ve la de toda la familia.</div>` : ''}
+      <div class="t-seccion">${S.esAdmin ? 'Integrantes' : 'Mi perfil'}</div>
+      ${S.perfiles.length ? [...S.perfiles].sort(porNombre).map((p) => `<article class="tarjeta click" data-ir="perfil/${esc(p.id)}"><div class="fila">
+        <span class="av" style="--color:${esc(p.color || '#0B5FA5')}">${esc(iniciales(p.nombre))}</span>
+        <div class="crece"><div class="t-titulo">${esc(p.nombre)}</div><div class="t-chico">${esc([p.parentesco, edad(p.fechaNac), p.tipoSangre ? 'Sangre ' + p.tipoSangre : ''].filter(Boolean).join(' · '))}</div></div>
+        ${p.alergias ? '<span class="eti rojo">Alergias</span>' : ''}
+        ${S.esAdmin ? `<span class="eti ${(p.cuentas || []).length ? 'verde' : 'gris'}">${(p.cuentas || []).length ? (p.cuentas.length === 1 ? '1 cuenta' : p.cuentas.length + ' cuentas') : 'Sin cuenta'}</span>` : ''}</div></article>`).join('')
+        : `<div class="vacio">${S.esAdmin ? 'Agrega a cada familiar, aunque no tenga celular.' : 'Aún no tienes un perfil asignado. Pide al administrador tu código personal.'}</div>`}`
+  };
+};
+
+VISTAS.perfil = () => {
+  const p = perfil(S.param);
+  if (!p) return { titulo: 'Familiar', atras: true, html: '<div class="vacio">Cargando…</div>' };
+  const ahora = Date.now();
+  const citas = S.citas.filter((c) => c.perfilId === p.id && c.estado === 'Programada' && c.fecha >= ahora - 2 * 36e5).sort((a, b) => a.fecha - b.fecha);
+  const pasadas = S.citas.filter((c) => c.perfilId === p.id && (c.estado !== 'Programada' || c.fecha < ahora - 2 * 36e5)).sort((a, b) => b.fecha - a.fecha);
+  const meds = S.medicamentos.filter((m) => m.perfilId === p.id && m.activo !== false);
+  const docs = S.documentos.filter((d) => d.perfilId === p.id).sort((a, b) => b.fecha - a.fecha);
+  const medic = S.mediciones.filter((m) => m.perfilId === p.id).sort((a, b) => b.fecha - a.fecha);
+  const dato = (t, v, rojo) => v ? `<div><b>${t}:</b> <span style="${rojo ? 'color:var(--rojo)' : ''}">${esc(v)}</span></div>` : '';
+  return {
+    titulo: p.nombre, sub: p.parentesco, atras: true,
+    html: `<div class="tarjeta"><div class="fila"><span class="av" style="--color:${esc(p.color || '#0B5FA5')};width:3.2rem;height:3.2rem">${esc(iniciales(p.nombre))}</span>
+        <div class="crece"><div class="t-titulo" style="font-size:1.15rem">${esc(p.nombre)}</div><div class="t-chico">${esc([p.parentesco, edad(p.fechaNac)].filter(Boolean).join(' · '))}</div></div>
+        ${p.telefono ? `<a class="btn chico" href="${esc(urlTel(p.telefono))}">${I('tel')}</a>` : ''}
+        <button class="btn chico" data-acc="perfilEditar" data-id="${esc(p.id)}">${I('editar')}Editar</button></div>
+      <div style="margin-top:.6rem;display:flex;flex-direction:column;gap:.2rem">
+        ${dato('Tipo de sangre', p.tipoSangre)}${dato('Alergias', p.alergias, true)}${dato('Padecimientos', p.padecimientos)}${dato('Seguro médico', p.seguro)}${dato('Nacimiento', fmtFecha(p.fechaNac))}${dato('Notas', p.notas)}
+        ${!p.tipoSangre && !p.alergias && !p.padecimientos ? '<div class="t-chico">Sin datos de salud. Toca «Editar» para agregarlos.</div>' : ''}
+      </div></div>
+      <div class="t-seccion"><span class="crece">Próximas citas</span><button class="btn chico" data-acc="cita" data-id="" data-perfil="${esc(p.id)}">${I('add')}Cita</button></div>
+      ${citas.length ? citas.map((c) => tarjetaCita(c)).join('') : '<div class="vacio">Sin citas próximas.</div>'}
+      <div class="t-seccion"><span class="crece">Medicamentos activos</span><button class="btn chico" data-acc="med" data-id="" data-perfil="${esc(p.id)}">${I('add')}Medicamento</button></div>
+      ${meds.length ? meds.map(tarjetaMed).join('') : '<div class="vacio">Sin medicamentos activos.</div>'}
+      <div class="t-seccion"><span class="crece">Mediciones</span><button class="btn chico" data-acc="medicion" data-perfil="${esc(p.id)}">${I('add')}Medición</button></div>
+      ${medic.length ? `<div class="tarjeta">${medic.slice(0, 15).map((x) => `<div class="fila" style="padding:.3rem 0;border-bottom:1px solid var(--borde)"><div class="crece"><b>${esc(x.tipo)}:</b> ${esc(x.valor)}<div class="t-chico">${esc(fmtFechaHora(x.fecha))}</div></div><button class="btn chico" data-acc="borrarMedicion" data-id="${esc(x.id)}" aria-label="Borrar">${I('borrar')}</button></div>`).join('')}</div>` : '<div class="vacio">Peso, presión, glucosa… aparecerán aquí.</div>'}
+      <div class="t-seccion"><span class="crece">Recetas y estudios</span><button class="btn chico" data-acc="nuevoDoc" data-perfil="${esc(p.id)}">${I('add')}Documento</button></div>
+      ${docs.length ? docs.map(tarjetaDoc).join('') : '<div class="vacio">Sin documentos.</div>'}
+      ${pasadas.length ? `<div class="t-seccion">Historial de consultas</div>${pasadas.slice(0, 10).map((c) => tarjetaCita(c)).join('')}` : ''}
+      ${S.esAdmin ? `<div class="t-seccion">Acceso desde otros celulares</div>
+      <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
+        <div class="t-chico">Las cuentas ligadas a ${esc(p.nombre)} reciben solo sus avisos y ven solo su información.</div>
+        ${Object.entries(p.cuentasInfo || {}).filter(([u]) => (p.cuentas || []).includes(u)).map(([u, mail]) => `<div class="fila"><span class="crece">${esc(mail || 'Cuenta')}${u === S.usuario?.uid ? ' (tú)' : ''}</span>
+          ${u === S.usuario?.uid ? '' : `<button class="btn chico peligro" data-acc="quitarCuenta" data-id="${esc(p.id)}" data-uid="${esc(u)}">Quitar</button>`}</div>`).join('') || '<div class="t-chico">Ninguna cuenta ligada todavía.</div>'}
+        ${p.codigo ? `<div>Código personal: <b style="letter-spacing:.12em">${esc(p.codigo)}</b></div>` : ''}
+        <div class="fila envolver"><button class="btn chico pri" data-acc="invitarPerfil" data-id="${esc(p.id)}">${I('compartir')}Invitar a ${esc((p.nombre || '').split(' ')[0])}</button>
+        ${p.codigo ? `<button class="btn chico" data-acc="nuevoCodigo" data-id="${esc(p.id)}">Cambiar código</button>` : ''}</div>
+        <div class="t-chico">Si alguien cuida a ${esc((p.nombre || '').split(' ')[0])} (p. ej. mamá de un niño), mándale también este código: verá a ambos.</div>
+        <div class="t-chico">Cuando alguien se liga, lo que ya estaba registrado le aparece en cuanto abras la app como administrador.</div>
+      </div>` : ''}`
+  };
+};
+
+VISTAS.mas = () => ({
+  titulo: 'Más',
+  html: [['medicos', 'hospital', 'Médicos', 'Directorio de médicos y clínicas'], ['docs', 'doc', 'Recetas y estudios', 'Fotos y PDF de cada familiar'],
+    ['ajustes', 'ajustes', 'Ajustes', 'Avisos, instalar la app, grupo familiar, sesión'], ['acerca', 'info', 'Acerca de', 'Bonmen Systems']]
+    .map(([r, i, t, s]) => `<article class="tarjeta click" data-ir="${r}"><div class="fila"><span style="color:var(--pri)">${I(i)}</span><div class="crece"><div class="t-titulo">${t}</div><div class="t-chico">${s}</div></div></div></article>`).join('')
+});
+
+VISTAS.medicos = () => {
+  const q = S.buscarMedico.toLowerCase();
+  const lista = S.medicos.filter((m) => !q || [m.nombre, m.especialidad, m.direccion].join(' ').toLowerCase().includes(q)).sort(porNombre);
+  return {
+    titulo: 'Médicos', atras: true, fab: ['Médico', 'medico', ''],
+    html: `<input class="buscar" id="buscarMed" type="search" placeholder="Buscar por nombre o especialidad" value="${esc(S.buscarMedico)}" data-input="buscarMedico">
+      ${lista.length ? lista.map((m) => `<article class="tarjeta"><div class="fila arriba"><div class="crece click" data-acc="medico" data-id="${esc(m.id)}" style="cursor:pointer">
+        <div class="t-titulo">${esc(m.nombre)}</div>${m.especialidad ? `<div style="color:var(--sec);font-weight:600">${esc(m.especialidad)}</div>` : ''}
+        ${m.direccion ? `<div class="t-chico">${esc(m.direccion)}</div>` : ''}</div></div>
+        <div class="acciones">${m.telefono ? `<a class="btn chico" href="${esc(urlTel(m.telefono))}">${I('tel')}Llamar</a><a class="btn chico" href="${esc(urlWa(m.telefono))}" target="_blank" rel="noopener">${I('chat')}WhatsApp</a>` : ''}
+        ${m.direccion ? `<a class="btn chico" href="${esc(urlMapa(m.direccion))}" target="_blank" rel="noopener">${I('lugar')}Mapa</a>` : ''}
+        <button class="btn chico" data-acc="medico" data-id="${esc(m.id)}">${I('editar')}Editar</button></div></article>`).join('') : '<div class="vacio">Sin médicos registrados.</div>'}`
+  };
+};
+
+VISTAS.docs = () => {
+  const lista = S.documentos.filter((d) => (!S.filtro || d.perfilId === S.filtro) && (!S.filtroTipoDoc || d.tipo === S.filtroTipoDoc)).sort((a, b) => b.fecha - a.fecha);
+  return {
+    titulo: 'Recetas y estudios', atras: true, fab: ['Documento', 'nuevoDoc', ''],
+    html: `${chipsPerfiles(S.filtro)}
+      <div class="chips">${['', ...TIPOS_DOC].map((t) => `<button class="chip ${S.filtroTipoDoc === t ? 'on' : ''}" data-acc="filtroTipoDoc" data-id="${esc(t)}">${t || 'Todos los tipos'}</button>`).join('')}</div>
+      ${lista.length ? lista.map(tarjetaDoc).join('') : '<div class="vacio">Sin documentos. Toca «Documento» para tomar una foto o subir un PDF.</div>'}`
+  };
+};
+
+VISTAS.ajustes = () => {
+  const filtro = LS.get('perfilesAvisos', []);
+  const perm = !('Notification' in window) ? 'no' : Notification.permission;
+  const f = S.familia;
+  return {
+    titulo: 'Ajustes', atras: true,
+    html: `<div class="t-seccion">Avisos</div>
+      <div class="tarjeta" style="display:flex;flex-direction:column;gap:.6rem">
+        <div>Notificaciones del navegador: <b>${perm === 'granted' ? 'activadas' : perm === 'denied' ? 'bloqueadas' : perm === 'no' ? 'no disponibles' : 'sin activar'}</b></div>
+        <div class="t-chico">Avisan mientras la app está abierta. Para que suene aunque esté cerrada, usa el botón <b>Alarma</b> de cada cita o medicamento: lo agrega a tu Google Calendar con su recordatorio.</div>
+        <div class="fila envolver"><button class="btn chico pri" data-acc="permisoNotif">${I('campana')}Activar notificaciones</button><button class="btn chico" data-acc="probarNotif">Probar aviso</button></div>
+        ${perm === 'denied' ? '<div class="error">Están bloqueadas: actívalas en el candado junto a la dirección › Notificaciones.</div>' : ''}
+      </div>
+      <div class="tarjeta"><div style="font-weight:600;margin-bottom:.3rem">¿De quién quieres recibir avisos en este equipo?</div>
+        <div class="t-chico" style="margin-bottom:.3rem">Sin marcar ninguno = de todos.</div>
+        ${[...S.perfiles].sort(porNombre).map((p) => `<label class="check"><input type="checkbox" data-cambio="perfilAviso" data-id="${esc(p.id)}" ${filtro.includes(p.id) ? 'checked' : ''}>${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</label>`).join('')}
+      </div>
+      <div class="t-seccion">Instalar en el celular</div>
+      <div class="tarjeta t-chico" style="font-size:.9rem">
+        <b>Android (Chrome):</b> menú ⋮ › <i>Instalar aplicación</i> o <i>Agregar a pantalla principal</i>.<br>
+        <b>iPhone (Safari):</b> botón Compartir › <i>Agregar a inicio</i>.
+        ${installPrompt ? `<div style="margin-top:.6rem"><button class="btn chico pri" data-acc="instalar">Instalar ahora</button></div>` : ''}
+      </div>
+      <div class="t-seccion">Grupo familiar</div>
+      <div class="tarjeta" style="display:flex;flex-direction:column;gap:.6rem">
+        ${f ? `<div>${esc(f.nombre)} · ${S.esAdmin ? 'eres <b>administrador</b>: recibes avisos de toda la familia (puedes limpiar la selección de arriba)' : 'eres <b>familiar</b>: ves y recibes avisos solo de tu información'}</div>` : ''}
+        ${f && S.esAdmin ? `<div class="t-chico">Para invitar a alguien, entra a su ficha en Familia y toca «Invitar».</div>` : ''}
+        <button class="btn chico peligro" data-acc="salirFamilia">Salir de este grupo familiar</button>
+      </div>
+      <div class="t-seccion">Sesión</div>
+      <div class="tarjeta fila envolver"><span class="crece">${esc(S.usuario?.email || '')}</span><button class="btn chico" data-acc="cerrarSesion">Cerrar sesión</button></div>`
+  };
+};
+
+VISTAS.acerca = () => ({
+  titulo: 'Acerca de', atras: true,
+  html: `<div class="tarjeta" style="text-align:center;display:flex;flex-direction:column;gap:.5rem">${LOGO}
+    <div class="t-titulo" style="font-size:1.25rem">Salud Familiar</div><div class="t-chico">Versión web ${VERSION}</div>
+    <div style="font-weight:600">Desarrollado por Bonmen Systems</div>
+    <div class="t-chico">${esc(AVISO_LEGAL)}</div>
+    <div class="t-chico">Contacto: julio@bonmensystems.com · 81 1682 5530</div>
+    <div class="t-chico">Esta app organiza información; no sustituye la indicación de tu médico.</div></div>`
+});
+
+// ======================================================================= Formularios
+
+function formCita(id, perfilInicial, plantilla) {
+  const o = id ? S.citas.find((c) => c.id === id) : null;
+  const c = o ? JSON.parse(JSON.stringify(o)) : {
+    perfilId: perfilInicial || plantilla?.perfilId || S.filtro || S.perfiles.find((p) => p.parentesco === 'Yo')?.id || S.perfiles[0]?.id || '',
+    medicoId: plantilla?.medicoId || '', motivo: plantilla?.motivo || '', lugar: plantilla?.lugar || '',
+    fecha: plantilla ? sumarDias(inicioDia(Date.now()), 30) + 10 * 36e5 : sumarDias(inicioDia(Date.now()), 1) + 10 * 36e5,
+    estado: 'Programada', notas: plantilla ? 'Consulta de seguimiento.' : '', avisos: [1440, 60],
+    checklist: CHECKLIST_BASE.map((t) => ({ texto: t, hecho: false })), diagnostico: '', indicaciones: ''
+  };
+  let lista = c.checklist || [];
+  abrirHoja(o ? 'Editar cita' : plantilla ? 'Cita de seguimiento' : 'Nueva cita', `
+    <form id="fc" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
+      <label class="campo">Familiar *<select id="cPer">${opcionesPerfiles(c.perfilId)}</select></label>
+      <label class="campo">Motivo o especialidad *<input id="cMot" value="${esc(c.motivo)}" placeholder="Medicina general"></label>
+      <div class="chips">${ESPECIALIDADES.map((e) => `<button type="button" class="chip" data-esp="${esc(e)}">${esc(e)}</button>`).join('')}</div>
+      <div class="rejilla"><label class="campo">Fecha *<input id="cFec" type="date" value="${aInputFecha(c.fecha)}"></label>
+        <label class="campo">Hora *<input id="cHor" type="time" value="${aInputHora(c.fecha)}"></label></div>
+      <div class="fila"><label class="campo crece">Médico<select id="cMed">${opcionesMedicos(c.medicoId)}</select></label>
+        <button type="button" class="btn" id="cNuevoMed" style="align-self:flex-end" aria-label="Agregar médico">${I('add')}</button></div>
+      <label class="campo">Lugar o dirección<input id="cLug" value="${esc(c.lugar)}" placeholder="Clínica, consultorio o dirección"></label>
+      ${o ? `<label class="campo">Estado<select id="cEst">${['Programada', 'Realizada', 'Cancelada'].map((e) => `<option ${e === c.estado ? 'selected' : ''}>${e}</option>`).join('')}</select></label>` : ''}
+      <div><div class="t-seccion" style="margin:0 0 .2rem">Avisarme</div>
+        ${AVISOS_CITA.map(([m, t]) => `<label class="check"><input type="checkbox" class="cAv" value="${m}" ${(c.avisos || []).includes(m) ? 'checked' : ''}>${t}</label>`).join('')}</div>
+      <div><div class="t-seccion" style="margin:0 0 .2rem">Preparación (qué llevar o hacer)</div><div id="cLista"></div>
+        <div class="fila" style="margin-top:.3rem"><input class="buscar crece" id="cNuevo" placeholder="Ayuno de 8 horas"><button type="button" class="btn" id="cAgregar">Agregar</button></div></div>
+      <label class="campo">Notas<textarea id="cNot" placeholder="Síntomas, preguntas para el médico, póliza…">${esc(c.notas)}</textarea></label>
+      ${o && c.estado !== 'Programada' ? `<label class="campo">Diagnóstico<textarea id="cDiag">${esc(c.diagnostico || '')}</textarea></label>
+        <label class="campo">Indicaciones / receta<textarea id="cInd">${esc(c.indicaciones || '')}</textarea></label>` : ''}
+      <div class="error" id="cErr"></div>
+      <div class="fila">${o ? '<button type="button" class="btn peligro crece" id="cBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div>
+    </form>`, (h) => {
+    const pintarLista = () => {
+      $('#cLista', h).innerHTML = lista.map((x, i) => `<div class="fila"><label class="check crece"><input type="checkbox" data-i="${i}" ${x.hecho ? 'checked' : ''}>${esc(x.texto)}</label><button type="button" class="btn chico" data-quitar="${i}" aria-label="Quitar">${I('cerrar')}</button></div>`).join('') || '<div class="t-chico">Sin pendientes.</div>';
+    };
+    pintarLista();
+    $('#cLista', h).addEventListener('change', (e) => { const i = e.target.dataset.i; if (i !== undefined) lista[i].hecho = e.target.checked; });
+    $('#cLista', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { lista.splice(+b.dataset.quitar, 1); pintarLista(); } });
+    const agregar = () => { const v = $('#cNuevo', h).value.trim(); if (v) { lista.push({ texto: v, hecho: false }); $('#cNuevo', h).value = ''; pintarLista(); } };
+    $('#cAgregar', h).onclick = agregar;
+    $('#cNuevo', h).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); agregar(); } });
+    $$('[data-esp]', h).forEach((b) => b.onclick = () => { $('#cMot', h).value = b.dataset.esp; });
+    $('#cMed', h).onchange = () => { const m = medico($('#cMed', h).value); if (m && !$('#cLug', h).value) $('#cLug', h).value = m.direccion || ''; };
+    $('#cNuevoMed', h).onclick = () => formMedico('', (nuevo) => {
+      $('#cMed', h).insertAdjacentHTML('beforeend', `<option value="${esc(nuevo.id)}">${esc(nuevo.nombre)}</option>`);
+      $('#cMed', h).value = nuevo.id;
+      if (!$('#cLug', h).value) $('#cLug', h).value = nuevo.direccion || '';
+    });
+    $('#cBorrar', h)?.addEventListener('click', async () => {
+      await cerrarHoja();
+      if (await confirmar('¿Borrar la cita?', 'Se borrará para toda la familia.')) { D.borrar(S.fid, 'citas', o.id); aviso('Cita borrada'); }
+    });
+    $('#fc', h).onsubmit = async (e) => {
+      e.preventDefault();
+      const fecha = deInputs($('#cFec', h).value, $('#cHor', h).value);
+      const datos = {
+        ...c, perfilId: $('#cPer', h).value, motivo: $('#cMot', h).value.trim(), medicoId: $('#cMed', h).value,
+        lugar: $('#cLug', h).value.trim(), fecha, notas: $('#cNot', h).value.trim(), checklist: lista,
+        avisos: $$('.cAv', h).filter((x) => x.checked).map((x) => +x.value),
+        estado: $('#cEst', h)?.value || c.estado || 'Programada',
+        diagnostico: $('#cDiag', h) ? $('#cDiag', h).value.trim() : (c.diagnostico || ''),
+        indicaciones: $('#cInd', h) ? $('#cInd', h).value.trim() : (c.indicaciones || '')
+      };
+      if (!datos.perfilId) { $('#cErr', h).textContent = 'Elige el familiar (agrégalo primero en Familia).'; return; }
+      if (!datos.motivo) { $('#cErr', h).textContent = 'Escribe el motivo o la especialidad.'; return; }
+      if (!fecha) { $('#cErr', h).textContent = 'Elige la fecha.'; return; }
+      const nuevoId = guardarReg('citas', o?.id, datos);
+      await cerrarHoja();
+      aviso(o ? 'Cita actualizada' : 'Cita guardada');
+      if (!o) ofrecerAlarma({ ...datos, id: nuevoId });
+    };
+  });
+}
+
+function ofrecerAlarma(c) {
+  abrirHoja('Cita guardada', `<p>¿Quieres que suene una alarma aunque la app esté cerrada? Agrégala a tu calendario del celular.</p>
+    <a class="btn pri ancho" href="${esc(gcalCita(c))}" target="_blank" rel="noopener" data-cerrar-hoja>${I('alarma')}Agregar a Google Calendar</a>
+    <button class="btn ancho" id="oIcs">${I('bajar')}Descargar .ics (otros calendarios)</button>
+    <button class="btn ancho" id="oWa">${I('chat')}Avisar por WhatsApp</button>
+    <button class="btn ancho" data-cerrar-hoja>Ahora no</button>`, (h) => {
+    $('#oIcs', h).onclick = () => icsCita(c);
+    $('#oWa', h).onclick = () => waCita(c);
+  });
+}
+
+function formCompletar(id) {
+  const c = S.citas.find((x) => x.id === id); if (!c) return;
+  abrirHoja('Completar consulta', `<div class="caja">${esc(nombreDe(c.perfilId))} · ${esc(c.motivo)}<br>${esc(fmtFechaHora(c.fecha))}</div>
+    <label class="campo">Diagnóstico o resumen<textarea id="kDiag" placeholder="Revisión general satisfactoria, presión 118/76…"></textarea></label>
+    <label class="campo">Indicaciones o receta<textarea id="kInd" placeholder="Paracetamol 500 mg cada 8 h por 3 días…"></textarea></label>
+    <label class="check"><input type="checkbox" id="kSeg">Agendar cita de seguimiento al guardar</label>
+    <button class="btn ok ancho" id="kOk">${I('ok')}Guardar en historial</button>`, (h) => {
+    $('#kOk', h).onclick = async () => {
+      guardarReg('citas', c.id, { ...c, estado: 'Realizada', diagnostico: $('#kDiag', h).value.trim(), indicaciones: $('#kInd', h).value.trim() });
+      const seg = $('#kSeg', h).checked;
+      await cerrarHoja();
+      aviso('Consulta guardada en el historial');
+      if (seg) formCita('', '', c);
+    };
+  });
+}
+
+function formMed(id, perfilInicial) {
+  const o = id ? S.medicamentos.find((m) => m.id === id) : null;
+  const m = o ? { ...o, horarios: [...(o.horarios || [])] } : { perfilId: perfilInicial || S.filtro || S.perfiles[0]?.id || '', nombre: '', dosis: '', horarios: [], inicio: inicioDia(Date.now()), fin: 0, indicaciones: '', activo: true };
+  abrirHoja(o ? 'Medicamento' : 'Nuevo medicamento', `<form id="fm" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
+    <label class="campo">Familiar *<select id="mPer">${opcionesPerfiles(m.perfilId)}</select></label>
+    <label class="campo">Medicamento *<input id="mNom" value="${esc(m.nombre)}" placeholder="Paracetamol"></label>
+    <label class="campo">Dosis<input id="mDos" value="${esc(m.dosis)}" placeholder="1 tableta de 500 mg"></label>
+    <div><div class="t-seccion" style="margin:0 0 .3rem">Horarios de toma</div><div id="mHoras"></div>
+      <div class="fila" style="margin-top:.4rem"><input class="buscar crece" type="time" id="mHora" value="08:00"><button type="button" class="btn" id="mAgregar">Agregar</button></div>
+      <div class="chips" style="margin-top:.5rem">${[['Cada 8 h', ['06:00', '14:00', '22:00']], ['Cada 12 h', ['08:00', '20:00']], ['Cada 24 h', ['08:00']]].map(([t, hs]) => `<button type="button" class="chip" data-hs="${hs.join(',')}">${t}</button>`).join('')}</div></div>
+    <div class="rejilla"><label class="campo">Inicio<input id="mIni" type="date" value="${aInputFecha(m.inicio)}"></label>
+      <label class="campo">Fin (vacío = indefinido)<input id="mFin" type="date" value="${aInputFecha(m.fin)}"></label></div>
+    <label class="campo">Indicaciones<textarea id="mInd" placeholder="Con alimentos, en ayunas…">${esc(m.indicaciones)}</textarea></label>
+    <label class="check"><input type="checkbox" id="mAct" ${m.activo !== false ? 'checked' : ''}>Tratamiento activo</label>
+    ${o ? `<button type="button" class="btn ancho" id="mAlarma">${I('alarma')}Alarmas diarias en mi calendario (.ics)</button>` : ''}
+    <div class="error" id="mErr"></div>
+    <div class="fila">${o ? '<button type="button" class="btn peligro crece" id="mBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
+    const pintarHoras = () => {
+      m.horarios.sort();
+      $('#mHoras', h).innerHTML = m.horarios.length ? m.horarios.map((x, i) => `<div class="fila" style="padding:.15rem 0"><span class="hora">${esc(x)}</span><span class="crece t-chico">diario</span>
+        ${o ? `<a class="btn chico" href="${esc(gcalMed({ ...m, id: o.id }, x))}" target="_blank" rel="noopener">${I('alarma')}Alarma</a>` : ''}
+        <button type="button" class="btn chico" data-quitar="${i}" aria-label="Quitar">${I('cerrar')}</button></div>`).join('') : '<div class="t-chico">Sin horarios: no habrá avisos.</div>';
+    };
+    pintarHoras();
+    $('#mHoras', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { m.horarios.splice(+b.dataset.quitar, 1); pintarHoras(); } });
+    $('#mAgregar', h).onclick = () => { const v = $('#mHora', h).value; if (v && !m.horarios.includes(v)) { m.horarios.push(v); pintarHoras(); } };
+    $$('[data-hs]', h).forEach((b) => b.onclick = () => { m.horarios = b.dataset.hs.split(','); pintarHoras(); });
+    $('#mAlarma', h)?.addEventListener('click', () => icsMed({ ...m, id: o.id }));
+    $('#mBorrar', h)?.addEventListener('click', async () => {
+      await cerrarHoja();
+      if (await confirmar('¿Borrar el medicamento?', 'Se borrará para toda la familia.')) { D.borrar(S.fid, 'medicamentos', o.id); aviso('Medicamento borrado'); }
+    });
+    $('#fm', h).onsubmit = async (e) => {
+      e.preventDefault();
+      const datos = { perfilId: $('#mPer', h).value, nombre: $('#mNom', h).value.trim(), dosis: $('#mDos', h).value.trim(), horarios: m.horarios,
+        inicio: deInputs($('#mIni', h).value), fin: deInputs($('#mFin', h).value), indicaciones: $('#mInd', h).value.trim(), activo: $('#mAct', h).checked };
+      if (!datos.perfilId) { $('#mErr', h).textContent = 'Elige el familiar.'; return; }
+      if (!datos.nombre) { $('#mErr', h).textContent = 'Escribe el medicamento.'; return; }
+      const nid = guardarReg('medicamentos', o?.id, datos);
+      await cerrarHoja();
+      aviso('Medicamento guardado');
+      if (!o && datos.horarios.length) {
+        abrirHoja('¿Alarma diaria?', `<p>Para que suene cada día aunque la app esté cerrada, agrega los horarios a tu calendario.</p>
+          ${datos.horarios.map((x) => `<a class="btn ancho" href="${esc(gcalMed({ ...datos, id: nid }, x))}" target="_blank" rel="noopener">${I('alarma')}Google Calendar · ${esc(x)} h</a>`).join('')}
+          <button class="btn ancho" id="aIcs">${I('bajar')}Todas en un archivo .ics</button><button class="btn ancho" data-cerrar-hoja>Ahora no</button>`,
+        (h2) => { $('#aIcs', h2).onclick = () => icsMed({ ...datos, id: nid }); });
+      }
+    };
+  });
+}
+
+function formPerfil(id) {
+  const o = id ? perfil(id) : null;
+  const p = o ? { ...o } : { nombre: '', parentesco: '', fechaNac: 0, telefono: '', tipoSangre: '', alergias: '', padecimientos: '', seguro: '', notas: '', color: COLORES[S.perfiles.length % COLORES.length] };
+  abrirHoja(o ? 'Editar familiar' : 'Nuevo familiar', `<form id="fp" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
+    <label class="campo">Nombre *<input id="pNom" value="${esc(p.nombre)}" autocomplete="off"></label>
+    <div class="rejilla"><label class="campo">Parentesco<input id="pPar" value="${esc(p.parentesco)}" list="parentescos" placeholder="Mamá, Hijo…"></label>
+      <label class="campo">Fecha de nacimiento<input id="pNac" type="date" value="${aInputFecha(p.fechaNac)}"></label></div>
+    <datalist id="parentescos">${['Yo', 'Pareja', 'Hijo', 'Hija', 'Mamá', 'Papá', 'Hermano', 'Hermana', 'Abuelo', 'Abuela'].map((x) => `<option value="${x}">`).join('')}</datalist>
+    <div class="rejilla"><label class="campo">Teléfono<input id="pTel" type="tel" value="${esc(p.telefono)}"></label>
+      <label class="campo">Tipo de sangre<select id="pSan">${TIPOS_SANGRE.map((t) => `<option value="${t}" ${t === p.tipoSangre ? 'selected' : ''}>${t || 'No sé'}</option>`).join('')}</select></label></div>
+    <div><div class="t-chico" style="font-weight:600;margin-bottom:.35rem">Color</div><div class="muestras">${COLORES.map((c) => `<button type="button" data-color="${c}" class="${c === p.color ? 'on' : ''}" style="background:${c}" aria-label="Color"></button>`).join('')}</div></div>
+    <label class="campo">Alergias<textarea id="pAle" placeholder="Penicilina…">${esc(p.alergias)}</textarea></label>
+    <label class="campo">Padecimientos<textarea id="pPad" placeholder="Hipertensión controlada…">${esc(p.padecimientos)}</textarea></label>
+    <label class="campo">Seguro médico y póliza<input id="pSeg" value="${esc(p.seguro)}"></label>
+    <label class="campo">Notas<textarea id="pNot">${esc(p.notas)}</textarea></label>
+    <div class="error" id="pErr"></div>
+    <div class="fila">${o && S.esAdmin ? '<button type="button" class="btn peligro crece" id="pBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
+    $$('[data-color]', h).forEach((b) => b.onclick = () => { p.color = b.dataset.color; $$('[data-color]', h).forEach((x) => x.classList.toggle('on', x === b)); });
+    $('#pBorrar', h)?.addEventListener('click', async () => {
+      await cerrarHoja();
+      if (await confirmar(`¿Borrar a ${o.nombre}?`, 'Sus citas, medicamentos y documentos quedarán sin familiar asignado.')) { D.borrar(S.fid, 'perfiles', o.id); ir('familia'); aviso('Familiar borrado'); }
+    });
+    $('#fp', h).onsubmit = async (e) => {
+      e.preventDefault();
+      const datos = { ...p, nombre: $('#pNom', h).value.trim(), parentesco: $('#pPar', h).value.trim(), fechaNac: deInputs($('#pNac', h).value), telefono: $('#pTel', h).value.trim(),
+        tipoSangre: $('#pSan', h).value, alergias: $('#pAle', h).value.trim(), padecimientos: $('#pPad', h).value.trim(), seguro: $('#pSeg', h).value.trim(), notas: $('#pNot', h).value.trim(), color: p.color };
+      if (!datos.nombre) { $('#pErr', h).textContent = 'Escribe el nombre.'; return; }
+      D.guardar(S.fid, 'perfiles', o?.id, datos);
+      await cerrarHoja(); aviso('Familiar guardado');
+    };
+  });
+}
+
+function formMedico(id, alGuardar) {
+  const o = id ? medico(id) : null;
+  const m = o || { nombre: '', especialidad: '', telefono: '', direccion: '', correo: '', notas: '' };
+  abrirHoja(o ? 'Médico' : 'Nuevo médico', `<form id="fd" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
+    <label class="campo">Nombre *<input id="dNom" value="${esc(m.nombre)}" placeholder="Dra. Sofía Ramírez"></label>
+    <label class="campo">Especialidad<input id="dEsp" value="${esc(m.especialidad)}" list="especialidades"></label>
+    <datalist id="especialidades">${ESPECIALIDADES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label class="campo">Teléfono<input id="dTel" type="tel" value="${esc(m.telefono)}"></label>
+    <label class="campo">Dirección o clínica<textarea id="dDir">${esc(m.direccion)}</textarea></label>
+    <label class="campo">Correo<input id="dCor" type="email" value="${esc(m.correo)}"></label>
+    <label class="campo">Notas (horario, consultorio, costo…)<textarea id="dNot">${esc(m.notas)}</textarea></label>
+    <div class="error" id="dErr"></div>
+    <div class="fila">${o ? '<button type="button" class="btn peligro crece" id="dBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
+    $('#dBorrar', h)?.addEventListener('click', async () => {
+      await cerrarHoja();
+      if (await confirmar('¿Borrar médico?', `Se quitará ${o.nombre} del directorio.`)) D.borrar(S.fid, 'medicos', o.id);
+    });
+    $('#fd', h).onsubmit = async (e) => {
+      e.preventDefault();
+      const datos = { nombre: $('#dNom', h).value.trim(), especialidad: $('#dEsp', h).value.trim(), telefono: $('#dTel', h).value.trim(), direccion: $('#dDir', h).value.trim(), correo: $('#dCor', h).value.trim(), notas: $('#dNot', h).value.trim() };
+      if (!datos.nombre) { $('#dErr', h).textContent = 'Escribe el nombre.'; return; }
+      const nid = D.guardar(S.fid, 'medicos', o?.id, datos);
+      await cerrarHoja(); aviso('Médico guardado');
+      alGuardar?.({ ...datos, id: nid });
+    };
+  });
+}
+
+function formMedicion(perfilId) {
+  abrirHoja('Nueva medición', `<label class="campo">Tipo<select id="xTip">${TIPOS_MEDICION.map((t) => `<option>${t}</option>`).join('')}</select></label>
+    <label class="campo">Valor<input id="xVal" placeholder="72.5 · 120/80 · 98"></label>
+    <div class="rejilla"><label class="campo">Fecha<input id="xFec" type="date" value="${aInputFecha(Date.now())}"></label><label class="campo">Hora<input id="xHor" type="time" value="${aInputHora(Date.now())}"></label></div>
+    <div class="error" id="xErr"></div><button class="btn pri ancho" id="xOk">Guardar</button>`, (h) => {
+    $('#xOk', h).onclick = async () => {
+      const valor = $('#xVal', h).value.trim();
+      if (!valor) { $('#xErr', h).textContent = 'Escribe el valor.'; return; }
+      guardarReg('mediciones', '', { perfilId, tipo: $('#xTip', h).value, valor, fecha: deInputs($('#xFec', h).value, $('#xHor', h).value) });
+      await cerrarHoja(); aviso('Medición guardada');
+    };
+  });
+}
+
+async function comprimirImagen(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch { bmp = await new Promise((ok, mal) => { const im = new Image(); im.onload = () => ok(im); im.onerror = mal; im.src = URL.createObjectURL(file); }); }
+  const lado = Math.max(bmp.width, bmp.height), k = lado > 1800 ? 1800 / lado : 1;
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  const blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function formDocumento(perfilInicial) {
+  let archivo = null;
+  abrirHoja('Nuevo documento', `<label class="campo">Familiar *<select id="gPer">${opcionesPerfiles(perfilInicial || S.filtro || S.perfiles[0]?.id)}</select></label>
+    <div class="rejilla"><label class="campo">Tipo<select id="gTip">${TIPOS_DOC.map((t) => `<option>${t}</option>`).join('')}</select></label>
+      <label class="campo">Fecha<input id="gFec" type="date" value="${aInputFecha(Date.now())}"></label></div>
+    <label class="campo">Título<input id="gTit" placeholder="Biometría hemática"></label>
+    <label class="campo">Notas<textarea id="gNot"></textarea></label>
+    <div class="fila envolver">
+      <label class="btn crece" style="cursor:pointer">${I('camara')}Tomar foto<input id="gCam" type="file" accept="image/*" capture="environment" class="oculto"></label>
+      <label class="btn crece" style="cursor:pointer">${I('clip')}Foto o PDF<input id="gArc" type="file" accept="image/*,application/pdf" class="oculto"></label></div>
+    <div id="gPrev" class="t-chico">Las fotos se comprimen solas. Máximo 6 MB.</div>
+    <div class="error" id="gErr"></div>
+    <button class="btn pri ancho" id="gOk">${I('ok')}Guardar</button>`, (h) => {
+    const elegir = (inp) => inp.onchange = () => {
+      archivo = inp.files[0] || null;
+      if (!archivo) return;
+      if (archivo.type.startsWith('image/')) $('#gPrev', h).innerHTML = `<div class="visor"><img alt="Vista previa" src="${URL.createObjectURL(archivo)}"></div>`;
+      else $('#gPrev', h).innerHTML = `<div class="caja">${I('doc')} ${esc(archivo.name)} · ${(archivo.size / 1048576).toFixed(1)} MB</div>`;
+      if (!$('#gTit', h).value) $('#gTit', h).value = archivo.name.replace(/\.[^.]+$/, '').slice(0, 60);
+    };
+    elegir($('#gCam', h)); elegir($('#gArc', h));
+    $('#gOk', h).onclick = async () => {
+      const err = $('#gErr', h);
+      if (!$('#gPer', h).value) { err.textContent = 'Elige el familiar.'; return; }
+      if (!archivo) { err.textContent = 'Toma una foto o elige un archivo.'; return; }
+      $('#gOk', h).disabled = true; $('#gOk', h).textContent = 'Guardando…';
+      try {
+        let bytes, mime;
+        if (archivo.type.startsWith('image/')) { bytes = await comprimirImagen(archivo); mime = 'image/jpeg'; }
+        else if (archivo.type === 'application/pdf') { bytes = new Uint8Array(await archivo.arrayBuffer()); mime = 'application/pdf'; }
+        else throw new Error('Solo fotos o PDF.');
+        if (bytes.length > MAX_ARCHIVO) throw new Error(`El archivo pesa ${(bytes.length / 1048576).toFixed(1)} MB; el máximo es 6 MB.`);
+        D.subirDocumento(S.fid, conCuentas({ perfilId: $('#gPer', h).value, tipo: $('#gTip', h).value, titulo: $('#gTit', h).value.trim(), fecha: deInputs($('#gFec', h).value), notas: $('#gNot', h).value.trim(), mime }), bytes);
+        await cerrarHoja(); aviso('Documento guardado');
+      } catch (e) { err.textContent = e.message; $('#gOk', h).disabled = false; $('#gOk', h).textContent = 'Guardar'; }
+    };
+  });
+}
+
+function verDocumento(id) {
+  const d = S.documentos.find((x) => x.id === id); if (!d) return;
+  let url = null, blob = null;
+  abrirHoja(d.titulo || d.tipo, `<div class="t-chico">${esc([d.tipo, nombreDe(d.perfilId), fmtFecha(d.fecha)].join(' · '))}</div>
+    ${d.notas ? `<div class="caja">${esc(d.notas)}</div>` : ''}
+    <div id="vCont" class="visor"><div class="vacio">Cargando…</div></div>
+    <div class="fila envolver"><button class="btn crece" id="vAbrir" disabled>${I('abrir')}Abrir</button><button class="btn crece" id="vComp" disabled>${I('compartir')}Compartir</button><button class="btn peligro crece" id="vBorrar">${I('borrar')}Borrar</button></div>`, async (h) => {
+    $('#vBorrar', h).onclick = async () => {
+      await cerrarHoja();
+      if (await confirmar('¿Borrar documento?', `Se borrará «${d.titulo || d.tipo}» para toda la familia.`)) { D.borrarDocumento(S.fid, d); aviso('Documento borrado'); }
+    };
+    try {
+      const bytes = await D.bajarDocumento(S.fid, d);
+      blob = new Blob([bytes], { type: d.mime }); url = URL.createObjectURL(blob);
+      $('#vCont', h).innerHTML = d.mime.startsWith('image/') ? `<img alt="${esc(d.titulo)}" src="${url}">` : `<div class="caja">${I('doc')} Documento PDF · ${(bytes.length / 1048576).toFixed(1)} MB. Toca «Abrir» para verlo.</div>`;
+      $('#vAbrir', h).disabled = false; $('#vComp', h).disabled = false;
+      $('#vAbrir', h).onclick = () => { const w = window.open(url, '_blank'); if (!w) descargar(`${nombreArchivo(d.titulo || d.tipo)}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, blob); };
+      $('#vComp', h).onclick = async () => {
+        const f = new File([blob], `${nombreArchivo(d.titulo || d.tipo)}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, { type: d.mime });
+        if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f], title: d.titulo }); } catch { /* cancelado */ } }
+        else descargar(f.name, blob);
+      };
+    } catch (e) { $('#vCont', h).innerHTML = `<div class="error">${esc(traducirError(e))}</div>`; }
+  });
+}
+
+function hojaProximas() {
+  const ahora = Date.now();
+  const l = S.citas.filter((c) => c.estado === 'Programada' && c.fecha > ahora - 2 * 36e5 && c.fecha - ahora < 864e5).sort((a, b) => a.fecha - b.fecha);
+  const hoy = claveDia(ahora), hechas = new Set(S.tomas.filter((t) => t.dia === hoy).map((t) => t.id));
+  const pend = tomasDeHoy('').filter(({ m, h }) => !hechas.has(idToma(m.id, hoy, h)) && inicioDia(ahora) + minutosDe(h) * 6e4 <= ahora);
+  abrirHoja('Próximas 24 horas', `${l.length ? l.map((c) => tarjetaCita(c, false)).join('') : '<div class="vacio">Sin citas en las próximas 24 horas.</div>'}
+    <div class="t-seccion">Tomas de hoy pendientes</div>
+    ${pend.length ? pend.map(({ m, h }) => `<div class="tarjeta fila"><span class="hora">${esc(h)}</span><div class="crece">${esc(m.nombre)} · ${esc(nombreDe(m.perfilId))}</div></div>`).join('') : '<div class="vacio">Nada pendiente.</div>'}`);
+}
+
+// ======================================================================= Eventos
+
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
+
+const ACC = {
+  filtro: (el) => { S.filtro = el.dataset.id; pintarVista(); },
+  filtroTipoDoc: (el) => { S.filtroTipoDoc = el.dataset.id; pintarVista(); },
+  pestana: (el) => { S.pestanaCitas = +el.dataset.id; pintarVista(); },
+  cita: (el) => formCita(el.dataset.id, el.dataset.perfil),
+  completar: (el) => formCompletar(el.dataset.id),
+  seguimiento: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id); if (c) formCita('', '', c); },
+  icsCita: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id); if (c) icsCita(c); },
+  waCita: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id); if (c) waCita(c); },
+  med: (el) => formMed(el.dataset.id, el.dataset.perfil),
+  perfilEditar: (el) => formPerfil(el.dataset.id),
+  medico: (el) => formMedico(el.dataset.id),
+  medicion: (el) => formMedicion(el.dataset.perfil),
+  borrarMedicion: async (el) => { if (await confirmar('¿Borrar medición?', 'Se borrará para toda la familia.')) D.borrar(S.fid, 'mediciones', el.dataset.id); },
+  nuevoDoc: (el) => formDocumento(el.dataset.perfil),
+  verDoc: (el) => verDocumento(el.dataset.id),
+  proximas24: () => hojaProximas(),
+  invitarAdmin: async () => {
+    const f = S.familia; if (!f) return;
+    if (!(await confirmar('Código de administrador', 'Quien use este código verá y editará la información de TODA la familia. Compártelo solo con otro administrador (por ejemplo, tu pareja).', 'Compartir'))) return;
+    compartirTexto(`Te doy acceso de administrador a "${f.nombre}" en Salud Familiar.\n1) Abre: ${location.origin + location.pathname}\n2) Crea tu cuenta\n3) Elige «Unirme con un código» y escribe: ${f.codigo}`);
+  },
+  invitarPerfil: async (el) => {
+    const p = perfil(el.dataset.id); if (!p) return;
+    let codigo = p.codigo;
+    try { if (!codigo) codigo = await D.codigoPerfil(S.fid, p.id, ''); } catch (e) { aviso(traducirError(e)); return; }
+    compartirTexto(`Hola ${p.nombre.split(' ')[0]}, te invito a Salud Familiar para llevar tus citas y medicamentos (solo tú y el administrador verán tu información).\n1) Abre: ${location.origin + location.pathname}\n2) Crea tu cuenta\n3) Elige «Unirme con un código» y escribe: ${codigo}`);
+  },
+  nuevoCodigo: async (el) => {
+    const p = perfil(el.dataset.id); if (!p) return;
+    if (!(await confirmar('¿Cambiar código?', 'El código anterior dejará de servir para nuevas cuentas. Las cuentas ya ligadas siguen igual.', 'Cambiar'))) return;
+    try { await D.codigoPerfil(S.fid, p.id, p.codigo || ''); aviso('Código nuevo generado'); } catch (e) { aviso(traducirError(e)); }
+  },
+  quitarCuenta: async (el) => {
+    const p = perfil(el.dataset.id); if (!p) return;
+    const mail = p.cuentasInfo?.[el.dataset.uid] || 'esta cuenta';
+    if (await confirmar('¿Quitar acceso?', `${mail} dejará de ver la información de ${p.nombre}.`, 'Quitar')) { D.quitarCuenta(S.fid, p.id, el.dataset.uid); aviso('Acceso quitado'); }
+  },
+  permisoNotif: async () => {
+    if (!('Notification' in window)) { aviso('Este navegador no permite notificaciones'); return; }
+    const r = await Notification.requestPermission(); pintarVista();
+    aviso(r === 'granted' ? 'Notificaciones activadas' : 'No se concedió el permiso');
+  },
+  probarNotif: async () => { if (!(await notificar('Prueba de aviso', 'Así verás los avisos de citas y medicamentos.', 'prueba'))) aviso('Primero activa las notificaciones'); },
+  instalar: async () => { if (installPrompt) { installPrompt.prompt(); installPrompt = null; pintarVista(); } },
+  salirFamilia: async () => {
+    if (!(await confirmar('¿Salir del grupo?', 'Este equipo dejará de ver la información. Podrás volver a entrar con el código.', 'Salir'))) return;
+    try { await D.salirFamilia(S.usuario.uid, S.fid); activarFamilia(null); location.hash = ''; pintar(); } catch (e) { aviso(traducirError(e)); }
+  },
+  cerrarSesion: async () => { activarFamilia(null); location.hash = ''; await D.salir(); }
+};
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#fab')) return;
+  if (e.target.closest('[data-atras]')) { history.length > 1 ? history.back() : ir('inicio'); return; }
+  const el = e.target.closest('[data-acc], [data-ir]');
+  if (!el) return;
+  const enlace = e.target.closest('a');
+  if (enlace && enlace !== el && el.contains(enlace)) return;
+  const control = e.target.closest('input, select, textarea, label');
+  if (control && control !== el && el.contains(control)) return;
+  if (el.dataset.acc) { ACC[el.dataset.acc]?.(el, e); return; }
+  e.preventDefault();
+  const [v, p] = el.dataset.ir.split('/');
+  ir(v, p && decodeURIComponent(p));
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target.closest('[data-cambio]'); if (!el) return;
+  const t = el.dataset.cambio;
+  if (t === 'toma') {
+    const m = S.medicamentos.find((x) => x.id === el.dataset.id); if (!m) return;
+    const dia = claveDia(Date.now()), id = idToma(m.id, dia, el.dataset.h);
+    if (el.checked) guardarReg('tomas', id, { medId: m.id, perfilId: m.perfilId, dia, hora: el.dataset.h, registrada: Date.now() });
+    else D.borrar(S.fid, 'tomas', id);
+  } else if (t === 'checkCita') {
+    const c = S.citas.find((x) => x.id === el.dataset.id); if (!c) return;
+    const lista = (c.checklist || []).map((x, i) => i === +el.dataset.i ? { ...x, hecho: el.checked } : x);
+    guardarReg('citas', c.id, { ...c, checklist: lista });
+  } else if (t === 'verInactivos') {
+    S.verInactivos = el.checked; pintarVista();
+  } else if (t === 'perfilAviso') {
+    const f = new Set(LS.get('perfilesAvisos', []));
+    el.checked ? f.add(el.dataset.id) : f.delete(el.dataset.id);
+    LS.set('perfilesAvisos', [...f]);
+  }
+});
+
+let buscarTimer;
+document.addEventListener('input', (e) => {
+  const el = e.target.closest('[data-input]'); if (!el) return;
+  S[el.dataset.input] = el.value;
+  clearTimeout(buscarTimer); buscarTimer = setTimeout(pintarVista, 250);
+});
+
+$('#raiz').addEventListener('click', (e) => {
+  const fab = e.target.closest('#fab');
+  if (fab) {
+    const a = fab.dataset.fab;
+    if (a === 'cita') formCita('', S.vista === 'perfil' ? S.param : '');
+    else if (a === 'med') formMed('', '');
+    else if (a === 'perfilEditar') formPerfil('');
+    else if (a === 'medico') formMedico('');
+    else if (a === 'nuevoDoc') formDocumento('');
+  }
+}, true);
+
+window.addEventListener('focus', revisarAvisos);
+iniciar();
