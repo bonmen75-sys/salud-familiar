@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -148,16 +148,30 @@ const utc = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').split('.')[0
 const zona = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Mexico_City';
 const icsTexto = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, (c) => '\\' + c);
 
+/** Medicamentos activos del familiar que necesitan receta y hay que pedir en esta cita
+ *  (los que no tienen médico asignado o los que receta el médico de la cita). */
+function medsPorRecetar(c) {
+  return S.medicamentos.filter((m) => m.perfilId === c.perfilId && m.activo !== false && m.necesitaReceta
+    && (!m.medicoId || !c.medicoId || m.medicoId === c.medicoId)).sort(porNombre);
+}
+const textoRecetas = (c) => medsPorRecetar(c).map((m) => m.nombre + (m.dosis ? ` (${m.dosis})` : '')).join(', ');
+
 function textoCita(c) {
   const m = medico(c.medicoId);
+  const recetas = textoRecetas(c);
   return [
     `Paciente: ${nombreDe(c.perfilId)}`,
     m ? `Médico: ${m.nombre}${m.especialidad ? ' (' + m.especialidad + ')' : ''}` : '',
     m?.telefono ? `Tel: ${m.telefono}` : '',
     (c.checklist || []).length ? `Llevar: ${c.checklist.map((x) => x.texto).join(', ')}` : '',
-    c.notas ? `Notas: ${c.notas}` : ''
+    c.notas ? `Notas: ${c.notas}` : '',
+    recetas ? `Pedir receta de: ${recetas}` : ''
   ].filter(Boolean).join('\n');
 }
+
+/** El servidor de Bonmen Systems copia todo a Google Calendar (un calendario por familiar). */
+const calendarioAuto = () => !!S.familia?.calendarioAutomatico;
+const urlCalendario = (calId) => 'https://calendar.google.com/calendar/u/0/r?cid=' + encodeURIComponent(calId);
 
 function gcalCita(c) {
   const p = new URLSearchParams({
@@ -178,13 +192,44 @@ function icsCita(c) {
   descargar(`Cita_${nombreArchivo(nombreDe(c.perfilId))}_${claveDia(c.fecha)}.ics`, ics, 'text/calendar');
 }
 
-function primeraToma(m, h) {
-  let base = Math.max(inicioDia(Date.now()), m.inicio ? inicioDia(m.inicio) : 0);
-  let t = base + minutosDe(h) * 6e4;
-  if (t < Date.now()) t = sumarDias(base, 1) + minutosDe(h) * 6e4;
-  return t;
+// ---------- Frecuencia de los medicamentos: diario, ciertos días de la semana o cada N días
+const DIAS_CORTOS = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+const DIAS_NOMBRE = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const DIAS_ICS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const ORDEN_SEMANA = [1, 2, 3, 4, 5, 6, 0];
+const frecuenciaDe = (m) => m.frecuencia === 'dias' && (m.dias || []).length ? 'dias' : m.frecuencia === 'intervalo' && (m.cadaDias || 0) >= 2 ? 'intervalo' : 'diario';
+/** ¿Al medicamento le toca el día que empieza en "dia" (medianoche)? */
+function tocaEnDia(m, dia) {
+  const f = frecuenciaDe(m);
+  if (f === 'dias') return m.dias.includes(new Date(dia).getDay());
+  if (f === 'intervalo') {
+    const ini = inicioDia(m.inicio || dia);
+    const n = Math.round((inicioDia(dia) - ini) / 864e5);
+    return n >= 0 && n % m.cadaDias === 0;
+  }
+  return true;
 }
-const reglaMed = (m) => 'RRULE:FREQ=DAILY' + (m.fin ? `;UNTIL=${utc(sumarDias(inicioDia(m.fin), 1) - 1000)}` : '');
+function textoFrecuencia(m) {
+  const f = frecuenciaDe(m);
+  if (f === 'dias') return m.dias.length === 7 ? 'diario' : ORDEN_SEMANA.filter((d) => m.dias.includes(d)).map((d) => DIAS_NOMBRE[d]).join(', ');
+  if (f === 'intervalo') return m.cadaDias === 7 ? 'cada semana' : `cada ${m.cadaDias} días`;
+  return 'diario';
+}
+
+function primeraToma(m, h) {
+  let dia = Math.max(inicioDia(Date.now()), m.inicio ? inicioDia(m.inicio) : 0);
+  for (let i = 0; i < 400; i++, dia = sumarDias(dia, 1)) {
+    const t = dia + minutosDe(h) * 6e4;
+    if (t >= Date.now() && tocaEnDia(m, dia)) return t;
+  }
+  return dia + minutosDe(h) * 6e4;
+}
+function reglaMed(m) {
+  const f = frecuenciaDe(m);
+  const base = f === 'dias' ? `RRULE:FREQ=WEEKLY;BYDAY=${ORDEN_SEMANA.filter((d) => m.dias.includes(d)).map((d) => DIAS_ICS[d]).join(',')}`
+    : f === 'intervalo' ? `RRULE:FREQ=DAILY;INTERVAL=${m.cadaDias}` : 'RRULE:FREQ=DAILY';
+  return base + (m.fin ? `;UNTIL=${utc(sumarDias(inicioDia(m.fin), 1) - 1000)}` : '');
+}
 
 function gcalMed(m, h) {
   const t = primeraToma(m, h);
@@ -212,7 +257,7 @@ function icsMed(m) {
 function waCita(c) {
   const m = medico(c.medicoId);
   const txt = [`🏥 *Cita médica*`, `👤 ${nombreDe(c.perfilId)}`, c.motivo ? `🩺 ${c.motivo}` : '', m ? `👨‍⚕️ ${m.nombre}` : '',
-    `📅 ${fmtFechaHora(c.fecha)} h`, c.lugar ? `📍 ${c.lugar}` : '',
+    `📅 ${fmtFechaHora(c.fecha)} h`, c.lugar ? `📍 ${c.lugar}` : '', textoRecetas(c) ? `💊 Pedir receta de: ${textoRecetas(c)}` : '',
     (c.checklist || []).length ? `📋 Llevar: ${c.checklist.map((x) => x.texto).join(', ')}` : '', c.notas ? `📝 ${c.notas}` : '']
     .filter(Boolean).join('\n');
   abrirExterno('https://wa.me/?text=' + encodeURIComponent(txt));
@@ -256,6 +301,7 @@ function revisarAvisos() {
     if (!m.activo || !aplica(m.perfilId)) continue;
     if (m.inicio && inicioDia(m.inicio) > hoy) continue;
     if (m.fin && inicioDia(m.fin) < hoy) continue;
+    if (!tocaEnDia(m, hoy)) continue;
     for (const h of m.horarios || []) {
       const t = hoy + minutosDe(h) * 6e4, k = `m_${m.id}_${dia}_${h}`;
       if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
@@ -359,9 +405,31 @@ function activarFamilia(fid) {
   if (!fid) return;
   let t;
   dejarDeEscuchar = D.escuchar(fid, S.usuario.uid, (c, datos) => {
+    if (c === 'sinAcceso') {
+      aviso('Ya no tienes acceso a este grupo familiar');
+      activarFamilia(null); location.hash = ''; pintar(); return;
+    }
     if (c === 'rol') S.esAdmin = datos; else S[c] = datos;
+    if (c === 'familia' && datos) revisarMiCuenta(datos);
     clearTimeout(t); t = setTimeout(() => { pintarVista(); revisarAvisos(); sincronizarCuentas(); }, 60);
   }, (e) => console.warn('Error al sincronizar', e));
+}
+
+/** Anota tu nombre y correo en el grupo y, si eres el creador, borra el antiguo código de administrador. */
+let anotado = '', codigoRetirado = '';
+function revisarMiCuenta(f) {
+  const u = S.usuario; if (!u || !(f.miembros || []).includes(u.uid)) return;
+  const nombre = u.nombre || nombreRegistro || '', email = u.email || '';
+  const yo = f.miembrosInfo?.[u.uid];
+  const clave = `${f.id}|${nombre}|${email}`;
+  if ((nombre || email) && (yo?.nombre !== nombre || yo?.email !== email) && anotado !== clave) {
+    anotado = clave;
+    D.anotarme(f.id, u.uid, nombre, email).catch((e) => console.warn('No se anotó la cuenta', e));
+  }
+  if (f.codigo && f.creador === u.uid && codigoRetirado !== f.codigo) {
+    codigoRetirado = f.codigo;
+    D.retirarCodigoAdmin(f.id, f.codigo).catch((e) => console.warn('No se retiró el código de administrador', e));
+  }
 }
 
 /** Solo el administrador: si cambió quién tiene acceso a un familiar, actualiza sus registros. */
@@ -488,7 +556,7 @@ function pintarFamiliaInicial() {
     catch (e) { $('#ferr').textContent = traducirError(e); $$('.acceso button').forEach((b) => b.disabled = false); }
   };
   $('#fcrear').onsubmit = (e) => { e.preventDefault(); const n = $('#fnom').value.trim(); if (n) ejecutar(() => D.crearFamilia(S.usuario.uid, S.usuario.email, n, S.usuario.nombre || nombreRegistro || S.usuario.email)); };
-  $('#funir').onsubmit = (e) => { e.preventDefault(); const c = $('#fcod').value.trim(); if (c.length === 6) ejecutar(() => D.unirse(S.usuario.uid, S.usuario.email, c)); else $('#ferr').textContent = 'El código tiene 6 caracteres.'; };
+  $('#funir').onsubmit = (e) => { e.preventDefault(); const c = $('#fcod').value.trim(); if (c.length === 6) ejecutar(() => D.unirse(S.usuario.uid, S.usuario.email, S.usuario.nombre || nombreRegistro || '', c)); else $('#ferr').textContent = 'El código tiene 6 caracteres.'; };
   $('#fsalir').onclick = () => D.salir();
 }
 
@@ -525,12 +593,14 @@ function tarjetaCita(c, completa = true) {
       <div class="progreso"><div style="width:${Math.round((hechos / lista.length) * 100)}%"></div></div>
       ${lista.map((x, i) => `<label class="check"><input type="checkbox" data-cambio="checkCita" data-id="${esc(c.id)}" data-i="${i}" ${x.hecho ? 'checked' : ''}><span class="${x.hecho ? 'tachado' : ''}">${esc(x.texto)}</span></label>`).join('')}
     </div>` : ''}
+    ${prog && medsPorRecetar(c).length ? `<div class="caja" style="margin-top:.5rem;background:#FFF4E0"><b>💊 Pedir receta de:</b>
+      ${medsPorRecetar(c).map((x) => `<div>• ${esc(x.nombre)}${x.dosis ? ` <span class="t-chico">${esc(x.dosis)}</span>` : ''}</div>`).join('')}</div>` : ''}
     ${completa && c.notas ? `<div class="caja" style="margin-top:.5rem"><b>Notas:</b> ${esc(c.notas)}</div>` : ''}
     ${completa && c.diagnostico ? `<div class="caja" style="margin-top:.5rem"><b>Diagnóstico:</b> ${esc(c.diagnostico)}</div>` : ''}
     ${completa && c.indicaciones ? `<div class="caja" style="margin-top:.5rem;background:var(--sec-claro)"><b>Indicaciones:</b> ${esc(c.indicaciones)}</div>` : ''}
     ${completa ? `<div class="acciones">
       ${prog ? `<button class="btn chico ok" data-acc="completar" data-id="${esc(c.id)}">${I('ok')}Completar</button>
-        <a class="btn chico" href="${esc(gcalCita(c))}" target="_blank" rel="noopener" title="Crear alarma en Google Calendar">${I('alarma')}Alarma</a>
+        ${calendarioAuto() ? '' : `<a class="btn chico" href="${esc(gcalCita(c))}" target="_blank" rel="noopener" title="Crear alarma en Google Calendar">${I('alarma')}Alarma</a>`}
         <button class="btn chico" data-acc="icsCita" data-id="${esc(c.id)}" title="Descargar para tu calendario">${I('bajar')}.ics</button>`
       : `<button class="btn chico" data-acc="seguimiento" data-id="${esc(c.id)}">${I('add')}Seguimiento</button>`}
       ${m?.telefono ? `<a class="btn chico" href="${esc(urlTel(m.telefono))}">${I('tel')}Llamar</a>` : ''}
@@ -544,7 +614,7 @@ function tarjetaMed(m) {
   return `<article class="tarjeta franja click" style="--color:${esc(colorDe(m.perfilId))}" data-acc="med" data-id="${esc(m.id)}">
     <div class="fila"><span style="color:var(--sec)">${I('pastilla')}</span>
       <div class="crece"><div class="t-titulo">${esc(m.nombre)}${m.dosis ? ` · <span style="font-weight:400">${esc(m.dosis)}</span>` : ''}</div>
-      <div class="t-chico">${esc(nombreDe(m.perfilId))}${(m.horarios || []).length ? ' · ' + [...m.horarios].sort().join(', ') + ' h' : ''}${m.fin ? ' · hasta ' + esc(fmtFecha(m.fin)) : ''}</div></div>
+      <div class="t-chico">${esc(nombreDe(m.perfilId))}${(m.horarios || []).length ? ' · ' + [...m.horarios].sort().join(', ') + ' h · ' + esc(textoFrecuencia(m)) : ''}${m.fin ? ' · hasta ' + esc(fmtFecha(m.fin)) : ''}</div></div>
       ${m.activo === false ? '<span class="eti gris">Terminado</span>' : ''}
     </div></article>`;
 }
@@ -559,7 +629,7 @@ function tarjetaDoc(d) {
 const tomasDeHoy = (filtro) => {
   const hoy = inicioDia(Date.now());
   return S.medicamentos.filter((m) => m.activo !== false && (!filtro || m.perfilId === filtro) &&
-      (!m.inicio || inicioDia(m.inicio) <= hoy) && (!m.fin || inicioDia(m.fin) >= hoy))
+      (!m.inicio || inicioDia(m.inicio) <= hoy) && (!m.fin || inicioDia(m.fin) >= hoy) && tocaEnDia(m, hoy))
     .flatMap((m) => (m.horarios || []).map((h) => ({ m, h })))
     .sort((a, b) => minutosDe(a.h) - minutosDe(b.h));
 };
@@ -615,15 +685,40 @@ VISTAS.meds = () => {
   };
 };
 
+/** Cuentas del grupo con su rol y a qué familiar están ligadas (solo administrador). */
+function infoCuenta(f, uid) {
+  const i = f.miembrosInfo?.[uid] || {};
+  const perfilesDe = S.perfiles.filter((p) => (p.cuentas || []).includes(uid));
+  const correo = i.email || perfilesDe.map((p) => p.cuentasInfo?.[uid]).find(Boolean) || '';
+  return { nombre: i.nombre || '', correo, perfilesDe };
+}
+function tarjetasCuentas(f) {
+  const admins = f.admins || [f.creador];
+  const yo = S.usuario?.uid, soyCreador = f.creador === yo;
+  return (f.miembros || []).map((uid) => {
+    const { nombre, correo, perfilesDe } = infoCuenta(f, uid);
+    const rol = uid === f.creador ? 'Creador · administrador' : admins.includes(uid) ? 'Administrador' : 'Familiar';
+    const titulo = nombre || correo || 'Cuenta sin nombre (aún no abre la app)';
+    const ligada = perfilesDe.length ? 'Ve a: ' + perfilesDe.map((p) => p.nombre).join(', ') : (admins.includes(uid) ? 'Ve a toda la familia' : 'No está ligada a ningún familiar: no ve nada');
+    const botones = uid === yo ? '' : [
+      admins.includes(uid) && soyCreador ? `<button class="btn chico peligro" data-acc="quitarAdmin" data-uid="${esc(uid)}">Quitar administrador</button>` : '',
+      admins.includes(uid) ? '' : `<button class="btn chico" data-acc="ligarCuenta" data-uid="${esc(uid)}">Ligar a un familiar</button>`,
+      uid === f.creador ? '' : `<button class="btn chico peligro" data-acc="sacarCuenta" data-uid="${esc(uid)}">Sacar del grupo</button>`
+    ].join('');
+    return `<article class="tarjeta"><div class="t-titulo">${esc(titulo)}${uid === yo ? ' (tú)' : ''}</div>
+      ${nombre && correo ? `<div class="t-chico">${esc(correo)}</div>` : ''}
+      <div class="fila envolver" style="margin-top:.3rem"><span class="eti ${admins.includes(uid) ? 'rojo' : 'verde'}">${rol}</span><span class="t-chico">${esc(ligada)}</span></div>
+      ${botones ? `<div class="fila envolver" style="margin-top:.5rem">${botones}</div>` : ''}</article>`;
+  }).join('');
+}
+
 VISTAS.familia = () => {
   const f = S.familia;
   return {
     titulo: 'Familia', sub: S.esAdmin ? 'Administrador' : '', fab: S.esAdmin ? ['Familiar', 'perfilEditar', ''] : null,
     html: `${f && S.esAdmin ? `<div class="tarjeta"><div class="t-titulo">${esc(f.nombre)}</div>
-      <div class="t-chico">${(f.miembros || []).length} cuenta(s) conectada(s) · ${(f.admins || [f.creador]).length} administrador(es)</div>
-      <div class="caja" style="margin-top:.6rem">Para invitar a un familiar, entra a su ficha y toca <b>Invitar</b>: recibirá un código personal y solo verá lo suyo.</div>
-      <div class="fila envolver" style="margin-top:.6rem"><span class="crece t-chico">Código de administrador (acceso total): <b style="letter-spacing:.12em">${esc(f.codigo)}</b></span>
-      <button class="btn chico" data-acc="invitarAdmin">${I('compartir')}Compartir</button></div></div>`
+      <div class="caja" style="margin-top:.6rem">Para invitar a un familiar, entra a su ficha y toca <b>Invitar</b>: recibirá un código personal y solo verá lo suyo.</div></div>
+      <div class="t-seccion">Cuentas conectadas</div>${tarjetasCuentas(f)}`
     : f ? `<div class="caja">Grupo «${esc(f.nombre)}». Aquí ves solo tu información; el administrador ve la de toda la familia.</div>` : ''}
       <div class="t-seccion">${S.esAdmin ? 'Integrantes' : 'Mi perfil'}</div>
       ${S.perfiles.length ? [...S.perfiles].sort(porNombre).map((p) => `<article class="tarjeta click" data-ir="perfil/${esc(p.id)}"><div class="fila">
@@ -727,6 +822,14 @@ VISTAS.ajustes = () => {
         <div class="t-chico" style="margin-bottom:.3rem">Sin marcar ninguno = de todos.</div>
         ${[...S.perfiles].sort(porNombre).map((p) => `<label class="check"><input type="checkbox" data-cambio="perfilAviso" data-id="${esc(p.id)}" ${filtro.includes(p.id) ? 'checked' : ''}>${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</label>`).join('')}
       </div>
+      ${calendarioAuto() ? `<div class="t-seccion">Google Calendar</div>
+      <div class="tarjeta" style="display:flex;flex-direction:column;gap:.6rem">
+        <div class="t-chico">Las citas y medicamentos se copian solos a Google Calendar: un calendario por familiar. ${S.esAdmin ? 'Tú ves todos; cada familiar, solo el suyo.' : 'Tú ves el tuyo.'} Si algo cambia en la app, el calendario se actualiza solo.</div>
+        ${[...S.perfiles].sort(porNombre).map((p) => p.calendarioId
+          ? `<a class="btn chico" href="${esc(urlCalendario(p.calendarioId))}" target="_blank" rel="noopener">${I('evento')}Agregar «Salud – ${esc(p.nombre)}»</a>`
+          : `<div class="t-chico">${esc(p.nombre)}: preparando su calendario…</div>`).join('')}
+        <div class="t-chico">Ábrelo con la cuenta de Google con que te lo compartieron. Después, en Google Calendar › Configuración › ese calendario › <b>Notificaciones de eventos</b>, pon <b>0 minutos antes</b> para que suene a la hora.</div>
+      </div>` : ''}
       <div class="t-seccion">Instalar en el celular</div>
       <div class="tarjeta t-chico" style="font-size:.9rem">
         <b>Android (Chrome):</b> menú ⋮ › <i>Instalar aplicación</i> o <i>Agregar a pantalla principal</i>.<br>
@@ -830,6 +933,7 @@ function formCita(id, perfilInicial, plantilla) {
 }
 
 function ofrecerAlarma(c) {
+  if (calendarioAuto()) { aviso('Se agregará sola a Google Calendar'); return; }
   abrirHoja('Cita guardada', `<p>¿Quieres que suene una alarma aunque la app esté cerrada? Agrégala a tu calendario del celular.</p>
     <a class="btn pri ancho" href="${esc(gcalCita(c))}" target="_blank" rel="noopener" data-cerrar-hoja>${I('alarma')}Agregar a Google Calendar</a>
     <button class="btn ancho" id="oIcs">${I('bajar')}Descargar .ics (otros calendarios)</button>
@@ -860,6 +964,7 @@ function formCompletar(id) {
 function formMed(id, perfilInicial) {
   const o = id ? S.medicamentos.find((m) => m.id === id) : null;
   const m = o ? { ...o, horarios: [...(o.horarios || [])] } : { perfilId: perfilInicial || S.filtro || S.perfiles[0]?.id || '', nombre: '', dosis: '', horarios: [], inicio: inicioDia(Date.now()), fin: 0, indicaciones: '', activo: true };
+  m.frecuencia = frecuenciaDe(m); m.dias = [...(m.dias || [])]; m.cadaDias = m.cadaDias >= 2 ? m.cadaDias : 2;
   abrirHoja(o ? 'Medicamento' : 'Nuevo medicamento', `<form id="fm" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
     <label class="campo">Familiar *<select id="mPer">${opcionesPerfiles(m.perfilId)}</select></label>
     <label class="campo">Medicamento *<input id="mNom" value="${esc(m.nombre)}" placeholder="Paracetamol"></label>
@@ -867,20 +972,48 @@ function formMed(id, perfilInicial) {
     <div><div class="t-seccion" style="margin:0 0 .3rem">Horarios de toma</div><div id="mHoras"></div>
       <div class="fila" style="margin-top:.4rem"><input class="buscar crece" type="time" id="mHora" value="08:00"><button type="button" class="btn" id="mAgregar">Agregar</button></div>
       <div class="chips" style="margin-top:.5rem">${[['Cada 8 h', ['06:00', '14:00', '22:00']], ['Cada 12 h', ['08:00', '20:00']], ['Cada 24 h', ['08:00']]].map(([t, hs]) => `<button type="button" class="chip" data-hs="${hs.join(',')}">${t}</button>`).join('')}</div></div>
+    <div><div class="t-seccion" style="margin:0 0 .3rem">¿Qué días?</div>
+      <div class="chips" id="mFrec">${[['diario', 'Todos los días'], ['dias', 'Ciertos días'], ['intervalo', 'Cada varios días']].map(([v, t]) => `<button type="button" class="chip" data-frec="${v}">${t}</button>`).join('')}</div>
+      <div id="mDiasCaja" style="margin-top:.5rem"><div class="chips">${ORDEN_SEMANA.map((d) => `<button type="button" class="chip" data-dia="${d}" aria-label="${DIAS_NOMBRE[d]}" style="min-width:2.6rem;justify-content:center">${DIAS_CORTOS[d]}</button>`).join('')}</div>
+        <div class="chips" style="margin-top:.4rem"><button type="button" class="chip" data-grupo="1,2,3,4,5">Lun a vie</button><button type="button" class="chip" data-grupo="1,3,5">Lun, mié, vie</button><button type="button" class="chip" data-grupo="0,6">Fin de semana</button></div></div>
+      <div id="mIntCaja" class="fila" style="margin-top:.5rem">Cada <input class="buscar" id="mCada" type="number" min="2" max="60" inputmode="numeric" value="${m.cadaDias}" style="width:5rem;text-align:center"> días, contando desde la fecha de inicio</div>
+      <div class="t-chico" id="mFrecTxt" style="margin-top:.35rem"></div></div>
     <div class="rejilla"><label class="campo">Inicio<input id="mIni" type="date" value="${aInputFecha(m.inicio)}"></label>
       <label class="campo">Fin (vacío = indefinido)<input id="mFin" type="date" value="${aInputFecha(m.fin)}"></label></div>
     <label class="campo">Indicaciones<textarea id="mInd" placeholder="Con alimentos, en ayunas…">${esc(m.indicaciones)}</textarea></label>
+    <label class="check"><input type="checkbox" id="mRec" ${m.necesitaReceta ? 'checked' : ''}>Necesita receta: recordarme pedirla en la cita</label>
+    <label class="campo" id="mMedCaja">¿Qué médico la receta?<select id="mMedico"><option value="">Cualquier médico (en todas sus citas)</option>${[...S.medicos].sort(porNombre).map((x) => `<option value="${esc(x.id)}" ${x.id === m.medicoId ? 'selected' : ''}>${esc(x.nombre)}${x.especialidad ? ` (${esc(x.especialidad)})` : ''}</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" id="mAct" ${m.activo !== false ? 'checked' : ''}>Tratamiento activo</label>
-    ${o ? `<button type="button" class="btn ancho" id="mAlarma">${I('alarma')}Alarmas diarias en mi calendario (.ics)</button>` : ''}
+    ${o && !calendarioAuto() ? `<button type="button" class="btn ancho" id="mAlarma">${I('alarma')}Alarmas en mi calendario (.ics)</button>` : ''}
     <div class="error" id="mErr"></div>
     <div class="fila">${o ? '<button type="button" class="btn peligro crece" id="mBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
     const pintarHoras = () => {
       m.horarios.sort();
-      $('#mHoras', h).innerHTML = m.horarios.length ? m.horarios.map((x, i) => `<div class="fila" style="padding:.15rem 0"><span class="hora">${esc(x)}</span><span class="crece t-chico">diario</span>
-        ${o ? `<a class="btn chico" href="${esc(gcalMed({ ...m, id: o.id }, x))}" target="_blank" rel="noopener">${I('alarma')}Alarma</a>` : ''}
+      $('#mHoras', h).innerHTML = m.horarios.length ? m.horarios.map((x, i) => `<div class="fila" style="padding:.15rem 0"><span class="hora">${esc(x)}</span><span class="crece t-chico">${esc(textoFrecuencia(m))}</span>
+        ${o && !calendarioAuto() ? `<a class="btn chico" href="${esc(gcalMed({ ...m, id: o.id }, x))}" target="_blank" rel="noopener">${I('alarma')}Alarma</a>` : ''}
         <button type="button" class="btn chico" data-quitar="${i}" aria-label="Quitar">${I('cerrar')}</button></div>`).join('') : '<div class="t-chico">Sin horarios: no habrá avisos.</div>';
     };
-    pintarHoras();
+    const pintarFrec = () => {
+      $$('[data-frec]', h).forEach((b) => b.classList.toggle('on', b.dataset.frec === m.frecuencia));
+      $$('[data-dia]', h).forEach((b) => b.classList.toggle('on', m.dias.includes(+b.dataset.dia)));
+      $('#mDiasCaja', h).style.display = m.frecuencia === 'dias' ? '' : 'none';
+      $('#mIntCaja', h).style.display = m.frecuencia === 'intervalo' ? '' : 'none';
+      const f = frecuenciaDe(m);
+      $('#mFrecTxt', h).textContent = m.frecuencia === 'dias' && !m.dias.length ? 'Toca los días en que se toma.'
+        : f === 'intervalo' ? `Se toma ${textoFrecuencia(m)}, empezando el día de inicio.` : `Se toma: ${textoFrecuencia(m)}.`;
+      pintarHoras();
+    };
+    $$('[data-frec]', h).forEach((b) => b.onclick = () => { m.frecuencia = b.dataset.frec; pintarFrec(); });
+    $$('[data-dia]', h).forEach((b) => b.onclick = () => {
+      const d = +b.dataset.dia;
+      m.dias = m.dias.includes(d) ? m.dias.filter((x) => x !== d) : [...m.dias, d].sort();
+      pintarFrec();
+    });
+    $$('[data-grupo]', h).forEach((b) => b.onclick = () => { m.dias = b.dataset.grupo.split(',').map(Number).sort(); pintarFrec(); });
+    $('#mCada', h).oninput = () => { const n = parseInt($('#mCada', h).value, 10); m.cadaDias = n >= 2 && n <= 60 ? n : 2; pintarFrec(); };
+    pintarFrec();
+    const verMedico = () => { $('#mMedCaja', h).style.display = $('#mRec', h).checked ? '' : 'none'; };
+    $('#mRec', h).onchange = verMedico; verMedico();
     $('#mHoras', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { m.horarios.splice(+b.dataset.quitar, 1); pintarHoras(); } });
     $('#mAgregar', h).onclick = () => { const v = $('#mHora', h).value; if (v && !m.horarios.includes(v)) { m.horarios.push(v); pintarHoras(); } };
     $$('[data-hs]', h).forEach((b) => b.onclick = () => { m.horarios = b.dataset.hs.split(','); pintarHoras(); });
@@ -892,14 +1025,19 @@ function formMed(id, perfilInicial) {
     $('#fm', h).onsubmit = async (e) => {
       e.preventDefault();
       const datos = { perfilId: $('#mPer', h).value, nombre: $('#mNom', h).value.trim(), dosis: $('#mDos', h).value.trim(), horarios: m.horarios,
-        inicio: deInputs($('#mIni', h).value), fin: deInputs($('#mFin', h).value), indicaciones: $('#mInd', h).value.trim(), activo: $('#mAct', h).checked };
+        inicio: deInputs($('#mIni', h).value), fin: deInputs($('#mFin', h).value), indicaciones: $('#mInd', h).value.trim(), activo: $('#mAct', h).checked,
+        frecuencia: m.frecuencia, dias: m.frecuencia === 'dias' ? m.dias : [], cadaDias: m.frecuencia === 'intervalo' ? m.cadaDias : 0,
+        necesitaReceta: $('#mRec', h).checked, medicoId: $('#mRec', h).checked ? $('#mMedico', h).value : '' };
+      if (m.frecuencia === 'dias' && !m.dias.length) { $('#mErr', h).textContent = 'Elige al menos un día de la semana.'; return; }
+      if (m.frecuencia === 'intervalo' && !datos.inicio) { $('#mErr', h).textContent = 'Pon la fecha de inicio para contar los días.'; return; }
       if (!datos.perfilId) { $('#mErr', h).textContent = 'Elige el familiar.'; return; }
       if (!datos.nombre) { $('#mErr', h).textContent = 'Escribe el medicamento.'; return; }
       const nid = guardarReg('medicamentos', o?.id, datos);
       await cerrarHoja();
       aviso('Medicamento guardado');
-      if (!o && datos.horarios.length) {
-        abrirHoja('¿Alarma diaria?', `<p>Para que suene cada día aunque la app esté cerrada, agrega los horarios a tu calendario.</p>
+      if (!o && datos.horarios.length && calendarioAuto()) aviso('Se agregará solo a Google Calendar');
+      else if (!o && datos.horarios.length) {
+        abrirHoja('¿Agregar alarma?', `<p>Para que suene aunque la app esté cerrada (${esc(textoFrecuencia(datos))}), agrega los horarios a tu calendario.</p>
           ${datos.horarios.map((x) => `<a class="btn ancho" href="${esc(gcalMed({ ...datos, id: nid }, x))}" target="_blank" rel="noopener">${I('alarma')}Google Calendar · ${esc(x)} h</a>`).join('')}
           <button class="btn ancho" id="aIcs">${I('bajar')}Todas en un archivo .ics</button><button class="btn ancho" data-cerrar-hoja>Ahora no</button>`,
         (h2) => { $('#aIcs', h2).onclick = () => icsMed({ ...datos, id: nid }); });
@@ -907,6 +1045,9 @@ function formMed(id, perfilInicial) {
     };
   });
 }
+
+const CANALES = [['whatsapp', 'WhatsApp'], ['correo', 'Correo'], ['ambos', 'WhatsApp y correo'], ['ninguno', 'Ninguno']];
+const opcionesCanal = (sel) => CANALES.map(([v, t]) => `<option value="${v}" ${v === (sel || 'whatsapp') ? 'selected' : ''}>${t}</option>`).join('');
 
 function formPerfil(id) {
   const o = id ? perfil(id) : null;
@@ -922,6 +1063,10 @@ function formPerfil(id) {
     <label class="campo">Alergias<textarea id="pAle" placeholder="Penicilina…">${esc(p.alergias)}</textarea></label>
     <label class="campo">Padecimientos<textarea id="pPad" placeholder="Hipertensión controlada…">${esc(p.padecimientos)}</textarea></label>
     <label class="campo">Seguro médico y póliza<input id="pSeg" value="${esc(p.seguro)}"></label>
+    <label class="campo">Correo para recordatorios y Google Calendar (opcional)<input id="pGcal" type="email" value="${esc(p.correoCalendario || '')}" placeholder="Vacío = el correo con que entra a la app" autocomplete="off"></label>
+    <div class="rejilla"><label class="campo">Recordatorios de medicamentos por<select id="pCanM">${opcionesCanal(p.canalMedicamentos)}</select></label>
+      <label class="campo">Recordatorios de citas por<select id="pCanC">${opcionesCanal(p.canalCitas)}</select></label></div>
+    <div class="t-chico" style="margin-top:-.4rem">El WhatsApp llega al teléfono de esta ficha; el correo, al correo de arriba.</div>
     <label class="campo">Notas<textarea id="pNot">${esc(p.notas)}</textarea></label>
     <div class="error" id="pErr"></div>
     <div class="fila">${o && S.esAdmin ? '<button type="button" class="btn peligro crece" id="pBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
@@ -933,7 +1078,9 @@ function formPerfil(id) {
     $('#fp', h).onsubmit = async (e) => {
       e.preventDefault();
       const datos = { ...p, nombre: $('#pNom', h).value.trim(), parentesco: $('#pPar', h).value.trim(), fechaNac: deInputs($('#pNac', h).value), telefono: $('#pTel', h).value.trim(),
-        tipoSangre: $('#pSan', h).value, alergias: $('#pAle', h).value.trim(), padecimientos: $('#pPad', h).value.trim(), seguro: $('#pSeg', h).value.trim(), notas: $('#pNot', h).value.trim(), color: p.color };
+        tipoSangre: $('#pSan', h).value, alergias: $('#pAle', h).value.trim(), padecimientos: $('#pPad', h).value.trim(), seguro: $('#pSeg', h).value.trim(), notas: $('#pNot', h).value.trim(), color: p.color,
+        correoCalendario: $('#pGcal', h).value.trim().toLowerCase(), canalMedicamentos: $('#pCanM', h).value, canalCitas: $('#pCanC', h).value };
+      if (datos.correoCalendario && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(datos.correoCalendario)) { $('#pErr', h).textContent = 'Revisa el correo de Google.'; return; }
       if (!datos.nombre) { $('#pErr', h).textContent = 'Escribe el nombre.'; return; }
       D.guardar(S.fid, 'perfiles', o?.id, datos);
       await cerrarHoja(); aviso('Familiar guardado');
@@ -1091,10 +1238,29 @@ const ACC = {
   nuevoDoc: (el) => formDocumento(el.dataset.perfil),
   verDoc: (el) => verDocumento(el.dataset.id),
   proximas24: () => hojaProximas(),
-  invitarAdmin: async () => {
+  quitarAdmin: async (el) => {
     const f = S.familia; if (!f) return;
-    if (!(await confirmar('Código de administrador', 'Quien use este código verá y editará la información de TODA la familia. Compártelo solo con otro administrador (por ejemplo, tu pareja).', 'Compartir'))) return;
-    compartirTexto(`Te doy acceso de administrador a "${f.nombre}" en Salud Familiar.\n1) Abre: ${location.origin + location.pathname}\n2) Crea tu cuenta\n3) Elige «Unirme con un código» y escribe: ${f.codigo}`);
+    const { nombre, correo } = infoCuenta(f, el.dataset.uid);
+    if (!(await confirmar('¿Quitar administrador?', `${nombre || correo || 'Esta cuenta'} dejará de ver a toda la familia. Después lígala a su familiar para que vea solo lo suyo.`, 'Quitar'))) return;
+    try { await D.quitarAdmin(S.fid, el.dataset.uid); aviso('Ya no es administrador'); } catch (e) { aviso(traducirError(e)); }
+  },
+  sacarCuenta: async (el) => {
+    const f = S.familia; if (!f) return;
+    const uid = el.dataset.uid;
+    const { nombre, correo, perfilesDe } = infoCuenta(f, uid);
+    if (!(await confirmar('¿Sacar del grupo?', `${nombre || correo || 'Esta cuenta'} ya no podrá ver nada del grupo. Solo podrá volver con un código personal.`, 'Sacar'))) return;
+    try { await D.sacarDelGrupo(S.fid, uid, perfilesDe.map((p) => p.id)); aviso('Cuenta sacada del grupo'); } catch (e) { aviso(traducirError(e)); }
+  },
+  ligarCuenta: (el) => {
+    const f = S.familia; if (!f) return;
+    const uid = el.dataset.uid;
+    const { nombre, correo } = infoCuenta(f, uid);
+    const opciones = [...S.perfiles].sort(porNombre).filter((p) => !(p.cuentas || []).includes(uid));
+    abrirHoja('Ligar a un familiar', `<p>¿A qué familiar corresponde <b>${esc(nombre || correo || 'esta cuenta')}</b>? Verá solo la información de ese familiar.</p>
+      ${opciones.map((p) => `<button class="btn" style="width:100%;margin-top:.4rem" data-perfil="${esc(p.id)}">${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</button>`).join('') || '<div class="vacio">Ya está ligada a todos.</div>'}`,
+    (h) => h.querySelectorAll('[data-perfil]').forEach((b) => b.onclick = async () => {
+      try { await D.ligarCuenta(S.fid, b.dataset.perfil, uid, correo); await cerrarHoja(); aviso('Cuenta ligada'); } catch (e) { aviso(traducirError(e)); }
+    }));
   },
   invitarPerfil: async (el) => {
     const p = perfil(el.dataset.id); if (!p) return;
@@ -1120,6 +1286,7 @@ const ACC = {
   probarNotif: async () => { if (!(await notificar('Prueba de aviso', 'Así verás los avisos de citas y medicamentos.', 'prueba'))) aviso('Primero activa las notificaciones'); },
   instalar: async () => { if (installPrompt) { installPrompt.prompt(); installPrompt = null; pintarVista(); } },
   salirFamilia: async () => {
+    if (S.familia?.creador === S.usuario?.uid) { aviso('Creaste este grupo: no puedes salirte de él'); return; }
     if (!(await confirmar('¿Salir del grupo?', 'Este equipo dejará de ver la información. Podrás volver a entrar con el código.', 'Salir'))) return;
     try { await D.salirFamilia(S.usuario.uid, S.fid); activarFamilia(null); location.hash = ''; pintar(); } catch (e) { aviso(traducirError(e)); }
   },

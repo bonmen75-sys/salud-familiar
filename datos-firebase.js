@@ -3,7 +3,7 @@
  *
  * Capa de datos con Firebase (misma estructura que la app Android).
  * Permisos:
- *  - Administrador (quien crea el grupo, o quien entra con el código de administrador): ve y edita todo.
+ *  - Administrador: solo quien crea el grupo. Ve y edita todo.
  *  - Familiar (entra con el código personal de su perfil): solo ve y edita lo suyo.
  *    Cada registro guarda en "cuentas" quién puede verlo; las reglas de Firestore lo hacen cumplir.
  */
@@ -63,13 +63,14 @@ export function crearDatos(config) {
       return s.exists() ? s.data() : {};
     },
 
-    /** Crea el grupo; quien lo crea es administrador. */
+    /** Crea el grupo; solo quien lo crea es administrador (ya no hay código de administrador). */
     async crearFamilia(uid, email, nombreFamilia, nombrePerfil) {
-      const codigo = await codigoLibre();
       const ref = doc(collection(db, 'familias'));
       const b = writeBatch(db);
-      b.set(ref, { nombre: nombreFamilia.trim(), codigo, miembros: [uid], admins: [uid], creador: uid });
-      b.set(doc(db, 'codigos', codigo), { familiaId: ref.id, tipo: 'admin' });
+      b.set(ref, {
+        nombre: nombreFamilia.trim(), miembros: [uid], admins: [uid], creador: uid,
+        miembrosInfo: { [uid]: { nombre: nombrePerfil || '', email: email || '' } }
+      });
       b.set(doc(db, 'usuarios', uid), { familiaId: ref.id }, { merge: true });
       await b.commit();
       setDoc(doc(col(ref.id, 'perfiles')), {
@@ -78,27 +79,54 @@ export function crearDatos(config) {
       return ref.id;
     },
 
-    /** Código personal: liga la cuenta al perfil. Código de administrador: acceso total. */
-    async unirse(uid, email, codigoTexto) {
+    /** Solo con el código personal de un familiar: la cuenta queda ligada a ese perfil y ve solo lo suyo. */
+    async unirse(uid, email, nombre, codigoTexto) {
       const codigo = codigoTexto.trim().toUpperCase();
       const c = await getDoc(doc(db, 'codigos', codigo));
       if (!c.exists()) throw new Error('Código no válido');
       const { familiaId: fid, perfilId, tipo } = c.data();
+      if (tipo !== 'perfil' || !perfilId) throw new Error('Ese código ya no se usa. Pide al administrador tu código personal.');
       const b = writeBatch(db);
-      if (tipo === 'perfil' && perfilId) {
-        b.update(fam(fid), { miembros: arrayUnion(uid) });
-        b.update(doc(col(fid, 'perfiles'), perfilId), { cuentas: arrayUnion(uid), [`cuentasInfo.${uid}`]: email || '' });
-      } else {
-        b.update(fam(fid), { miembros: arrayUnion(uid), admins: arrayUnion(uid) });
-      }
-      b.set(doc(db, 'usuarios', uid), { familiaId: fid }, { merge: true });
+      // El código va en tu documento de usuario: las reglas lo revisan para dejarte entrar
+      b.set(doc(db, 'usuarios', uid), { familiaId: fid, codigo }, { merge: true });
+      b.update(fam(fid), { miembros: arrayUnion(uid), [`miembrosInfo.${uid}`]: { nombre: nombre || '', email: email || '' } });
+      b.update(doc(col(fid, 'perfiles'), perfilId), { cuentas: arrayUnion(uid), [`cuentasInfo.${uid}`]: email || '' });
       await b.commit();
       return fid;
     },
 
     async salirFamilia(uid, fid) {
-      await updateDoc(fam(fid), { miembros: arrayRemove(uid), admins: arrayRemove(uid) });
+      await updateDoc(fam(fid), { miembros: arrayRemove(uid), admins: arrayRemove(uid), [`miembrosInfo.${uid}`]: deleteField() });
       await setDoc(doc(db, 'usuarios', uid), { familiaId: '' }, { merge: true });
+    },
+
+    /** Cada cuenta deja anotado su nombre y correo para que el administrador sepa quién es. */
+    anotarme(fid, uid, nombre, email) {
+      return updateDoc(fam(fid), { [`miembrosInfo.${uid}`]: { nombre: nombre || '', email: email || '' } });
+    },
+
+    /** Solo el creador: quita a otra cuenta el rol de administrador (sigue como familiar). */
+    quitarAdmin(fid, uid) { return updateDoc(fam(fid), { admins: arrayRemove(uid) }); },
+
+    /** Solo administrador: saca una cuenta del grupo y le quita el acceso a todos los perfiles. */
+    async sacarDelGrupo(fid, uid, perfilIds) {
+      const b = writeBatch(db);
+      b.update(fam(fid), { miembros: arrayRemove(uid), admins: arrayRemove(uid), [`miembrosInfo.${uid}`]: deleteField() });
+      for (const pid of perfilIds) b.update(doc(col(fid, 'perfiles'), pid), { cuentas: arrayRemove(uid), [`cuentasInfo.${uid}`]: deleteField() });
+      await b.commit();
+    },
+
+    /** Solo administrador: liga una cuenta del grupo a un familiar (verá solo lo de ese familiar). */
+    ligarCuenta(fid, perfilId, uid, email) {
+      return updateDoc(doc(col(fid, 'perfiles'), perfilId), { cuentas: arrayUnion(uid), [`cuentasInfo.${uid}`]: email || '' });
+    },
+
+    /** Solo administrador: borra el antiguo código de administrador para que ya nadie pueda usarlo. */
+    async retirarCodigoAdmin(fid, codigo) {
+      const b = writeBatch(db);
+      b.delete(doc(db, 'codigos', codigo));
+      b.update(fam(fid), { codigo: deleteField() });
+      await b.commit();
     },
 
     /** Solo administrador: genera (o reemplaza) el código personal de un familiar. */
@@ -138,7 +166,10 @@ export function crearDatos(config) {
         const esAdmin = !!f && (f.admins ? f.admins.includes(uid) : f.creador === uid);
         alCambiar('familia', f);
         if (esAdmin !== rol) { rol = esAdmin; alCambiar('rol', esAdmin); conRol(esAdmin); }
-      }, alError);
+      }, (e) => {
+        // El administrador sacó esta cuenta del grupo
+        if (e?.code === 'permission-denied') { detenerDatos(); alCambiar('sinAcceso', true); } else alError(e);
+      });
       return () => { quitarFam(); detenerDatos(); };
     },
 

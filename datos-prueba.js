@@ -18,8 +18,9 @@ export function crearDatosPrueba() {
     for (const o of oyentes) {
       const f = bd.familias[o.fid];
       if (!f) { o.cb('familia', null); continue; }
+      if (!f.miembros.includes(o.uid)) { oyentes.delete(o); o.cb('sinAcceso', true); continue; }
       const esAdmin = f.admins.includes(o.uid);
-      o.cb('familia', { id: o.fid, nombre: f.nombre, codigo: f.codigo, miembros: f.miembros, admins: f.admins, creador: f.creador });
+      o.cb('familia', { id: o.fid, nombre: f.nombre, codigo: f.codigo, miembros: f.miembros, admins: f.admins, creador: f.creador, miembrosInfo: f.miembrosInfo || {}, calendarioAutomatico: !!f.calendarioAutomatico });
       if (esAdmin !== o.rol) { o.rol = esAdmin; o.cb('rol', esAdmin); }
       for (const c of COLS) {
         const todos = Object.entries(f[c] || {}).map(([id, v]) => ({ ...v, id }));
@@ -45,33 +46,47 @@ export function crearDatosPrueba() {
     async salir() { bd.sesion = null; grabar(); cbUsuario?.(null); },
     async leerUsuario(uid) { return bd.usuarios[uid] || {}; },
     async crearFamilia(uid, email, nombreFamilia, nombrePerfil) {
-      const fid = nuevoId(), codigo = nuevoCodigo();
-      bd.familias[fid] = { nombre: nombreFamilia, codigo, miembros: [uid], admins: [uid], creador: uid };
+      const fid = nuevoId();
+      bd.familias[fid] = { nombre: nombreFamilia, miembros: [uid], admins: [uid], creador: uid, miembrosInfo: { [uid]: { nombre: nombrePerfil, email } } };
       for (const c of COLS) bd.familias[fid][c] = {};
       bd.familias[fid].perfiles[nuevoId()] = { nombre: nombrePerfil, parentesco: 'Yo', color: '#0B5FA5', cuentas: [uid], cuentasInfo: { [uid]: email } };
-      bd.codigos[codigo] = { familiaId: fid, tipo: 'admin' };
       bd.usuarios[uid].familiaId = fid;
       grabar();
       return fid;
     },
-    async unirse(uid, email, codigo) {
+    async unirse(uid, email, nombre, codigo) {
       const c = bd.codigos[codigo.trim().toUpperCase()];
       if (!c) throw new Error('Código no válido');
+      if (c.tipo !== 'perfil') throw new Error('Ese código ya no se usa. Pide al administrador tu código personal.');
       const f = bd.familias[c.familiaId];
       if (!f.miembros.includes(uid)) f.miembros.push(uid);
-      if (c.tipo === 'perfil') {
-        const p = f.perfiles[c.perfilId];
-        p.cuentas = [...new Set([...(p.cuentas || []), uid])];
-        p.cuentasInfo = { ...(p.cuentasInfo || {}), [uid]: email };
-      } else if (!f.admins.includes(uid)) f.admins.push(uid);
+      f.miembrosInfo = { ...(f.miembrosInfo || {}), [uid]: { nombre, email } };
+      const p = f.perfiles[c.perfilId];
+      p.cuentas = [...new Set([...(p.cuentas || []), uid])];
+      p.cuentasInfo = { ...(p.cuentasInfo || {}), [uid]: email };
       bd.usuarios[uid].familiaId = c.familiaId; grabar();
       return c.familiaId;
     },
     async salirFamilia(uid, fid) {
       const f = bd.familias[fid];
       f.miembros = f.miembros.filter((m) => m !== uid); f.admins = f.admins.filter((m) => m !== uid);
+      if (f.miembrosInfo) delete f.miembrosInfo[uid];
       bd.usuarios[uid].familiaId = ''; grabar();
     },
+    async anotarme(fid, uid, nombre, email) { const f = bd.familias[fid]; f.miembrosInfo = { ...(f.miembrosInfo || {}), [uid]: { nombre, email } }; grabar(); },
+    async quitarAdmin(fid, uid) { const f = bd.familias[fid]; f.admins = f.admins.filter((m) => m !== uid); grabar(); },
+    async sacarDelGrupo(fid, uid, perfilIds) {
+      const f = bd.familias[fid];
+      f.miembros = f.miembros.filter((m) => m !== uid); f.admins = f.admins.filter((m) => m !== uid);
+      if (f.miembrosInfo) delete f.miembrosInfo[uid];
+      for (const pid of perfilIds) { const p = f.perfiles[pid]; p.cuentas = (p.cuentas || []).filter((x) => x !== uid); if (p.cuentasInfo) delete p.cuentasInfo[uid]; }
+      grabar();
+    },
+    async ligarCuenta(fid, perfilId, uid, email) {
+      const p = bd.familias[fid].perfiles[perfilId];
+      p.cuentas = [...new Set([...(p.cuentas || []), uid])]; p.cuentasInfo = { ...(p.cuentasInfo || {}), [uid]: email }; grabar();
+    },
+    async retirarCodigoAdmin(fid, codigo) { delete bd.codigos[codigo]; delete bd.familias[fid].codigo; grabar(); },
     async codigoPerfil(fid, perfilId, anterior) {
       const codigo = nuevoCodigo();
       bd.codigos[codigo] = { familiaId: fid, perfilId, tipo: 'perfil' };
