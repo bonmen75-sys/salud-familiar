@@ -20,7 +20,7 @@ import {
 
 const TAM_PARTE = 700000;
 const LETRAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const COLECCIONES_PERSONALES = ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas'];
+const COLECCIONES_PERSONALES = ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos'];
 
 export function crearDatos(config) {
   const app = initializeApp(config);
@@ -154,7 +154,7 @@ export function crearDatos(config) {
         detenerDatos();
         const propio = (c) => esAdmin ? col(fid, c) : query(col(fid, c), where('cuentas', 'array-contains', uid));
         quitarDatos.push(onSnapshot(col(fid, 'medicos'), (s) => alCambiar('medicos', s.docs.map((d) => ({ ...d.data(), id: d.id }))), alError));
-        for (const c of ['perfiles', 'citas', 'medicamentos', 'mediciones', 'documentos']) {
+        for (const c of ['perfiles', 'citas', 'medicamentos', 'mediciones', 'documentos', 'vacunas', 'gastos']) {
           quitarDatos.push(onSnapshot(propio(c), (s) => alCambiar(c, s.docs.map((d) => ({ ...d.data(), id: d.id }))), alError));
         }
         const desde = Date.now() - 30 * 864e5;

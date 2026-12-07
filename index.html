@@ -23,13 +23,22 @@
       --radio: 14px; --sombra: 0 1px 2px rgba(15, 30, 50, .06), 0 2px 8px rgba(15, 30, 50, .05);
     }
     @media (prefers-color-scheme: dark) {
-      :root {
+      :root:not([data-tema="claro"]) {
         --pri: #6FB1F2; --pri-2: #9ACAF7; --pri-claro: #17314A; --sec: #5FD3C8; --sec-claro: #123A37;
         --rojo: #FF8A99; --rojo-claro: #44222A; --ambar: #FFC66B; --ambar-claro: #3D2E12; --verde: #7FD9A3; --verde-claro: #173826;
         --fondo: #0F1419; --sup: #182028; --sup-2: #202A34; --txt: #E8EDF2; --txt-2: #9DA9B5; --borde: #2C3742;
         --sombra: none;
       }
     }
+    :root[data-tema="oscuro"] {
+        --pri: #6FB1F2; --pri-2: #9ACAF7; --pri-claro: #17314A; --sec: #5FD3C8; --sec-claro: #123A37;
+        --rojo: #FF8A99; --rojo-claro: #44222A; --ambar: #FFC66B; --ambar-claro: #3D2E12; --verde: #7FD9A3; --verde-claro: #173826;
+        --fondo: #0F1419; --sup: #182028; --sup-2: #202A34; --txt: #E8EDF2; --txt-2: #9DA9B5; --borde: #2C3742;
+        --sombra: none;
+      }
+    :root { --sobre-pri: #fff; }
+    @media (prefers-color-scheme: dark) { :root:not([data-tema="claro"]) { --sobre-pri: #06223D; } }
+    :root[data-tema="oscuro"] { --sobre-pri: #06223D; }
     * { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
     body { margin: 0; background: var(--fondo); color: var(--txt); font: 1rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -73,20 +82,18 @@
     .chips { display: flex; gap: .45rem; overflow-x: auto; padding-bottom: .15rem; scrollbar-width: none; }
     .chips::-webkit-scrollbar { display: none; }
     .chip { flex: none; display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--borde); background: var(--sup); border-radius: 2rem; padding: .35rem .8rem; font-size: .85rem; cursor: pointer; }
-    .chip.on { background: var(--pri); border-color: var(--pri); color: #fff; }
+    .chip.on { background: var(--pri); border-color: var(--pri); color: var(--sobre-pri); }
     .chip .av { width: 1.3rem; height: 1.3rem; font-size: .62rem; }
     .btn { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; border-radius: .75rem; border: 1px solid var(--borde); background: var(--sup); padding: .6rem 1rem; cursor: pointer; font-weight: 600; font-size: .92rem; text-decoration: none; color: var(--txt); }
     .btn svg { width: 1.1rem; height: 1.1rem; flex: none; }
-    .btn.pri { background: var(--pri); color: #fff; border-color: var(--pri); }
-    @media (prefers-color-scheme: dark) { .btn.pri { color: #06223D; } }
+    .btn.pri { background: var(--pri); color: var(--sobre-pri); border-color: var(--pri); }
     .btn.peligro { color: var(--rojo); }
-    .btn.ok { background: var(--verde); border-color: var(--verde); color: #fff; }
+    .btn.ok { background: var(--verde); border-color: var(--verde); color: var(--sobre-pri); }
     .btn.chico { padding: .4rem .7rem; font-size: .82rem; border-radius: .6rem; }
     .btn.ancho { width: 100%; }
     .btn:disabled { opacity: .5; cursor: default; }
     .acciones { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--borde); }
-    .fab { position: fixed; z-index: 19; right: max(1rem, calc(50% - 19rem)); bottom: calc(5.4rem + env(safe-area-inset-bottom)); background: var(--pri); color: #fff; border: 0; border-radius: 1.1rem; padding: .9rem 1.2rem; display: flex; align-items: center; gap: .45rem; font-weight: 700; box-shadow: 0 4px 14px rgba(11, 95, 165, .35); cursor: pointer; }
-    @media (prefers-color-scheme: dark) { .fab { color: #06223D; } }
+    .fab { position: fixed; z-index: 19; right: max(1rem, calc(50% - 19rem)); bottom: calc(5.4rem + env(safe-area-inset-bottom)); background: var(--pri); color: var(--sobre-pri); border: 0; border-radius: 1.1rem; padding: .9rem 1.2rem; display: flex; align-items: center; gap: .45rem; font-weight: 700; box-shadow: 0 4px 14px rgba(11, 95, 165, .35); cursor: pointer; }
     .fab svg { width: 1.3rem; height: 1.3rem; }
     label.campo { display: flex; flex-direction: column; gap: .3rem; font-size: .85rem; font-weight: 600; color: var(--txt-2); min-width: 0; }
     .campo input, .campo select, .campo textarea, input.buscar { width: 100%; border: 1px solid var(--borde); background: var(--sup); border-radius: .7rem; padding: .65rem .8rem; font-size: 1rem; color: var(--txt); font-weight: 400; }

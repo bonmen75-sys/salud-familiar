@@ -3,7 +3,7 @@
  * Guarda todo en este navegador e imita los permisos de administrador y familiar.
  */
 const CLAVE = 'salud_familiar_prueba';
-const COLS = ['perfiles', 'medicos', 'citas', 'medicamentos', 'mediciones', 'documentos', 'tomas'];
+const COLS = ['perfiles', 'medicos', 'citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos'];
 
 export function crearDatosPrueba() {
   let bd = JSON.parse(localStorage.getItem(CLAVE) || 'null') || { usuarios: {}, familias: {}, codigos: {}, sesion: null, archivos: {} };
@@ -122,6 +122,6 @@ export function crearDatosPrueba() {
       return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
     },
     borrarDocumento(fid, d) { delete bd.archivos[d.id]; delete bd.familias[fid].documentos[d.id]; grabar(); },
-    COLECCIONES_PERSONALES: ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+    COLECCIONES_PERSONALES: ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
   };
 }

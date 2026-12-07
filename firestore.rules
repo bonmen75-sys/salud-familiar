@@ -1,7 +1,8 @@
 // Salud Familiar — © Bonmen Systems
 // Reglas de seguridad de Firestore.
 //  - Cada familia solo ve lo suyo.
-//  - Administrador: ve y edita todo su grupo.
+//  - Administrador: solo quien creó el grupo (el creador puede quitar a otros administradores).
+//  - Ya no existe código de administrador: solo se entra con el código personal de un familiar.
 //  - Familiar: solo ve y edita los registros de los perfiles a los que está ligada su cuenta
 //    (campo "cuentas" de cada registro). Los médicos son un directorio compartido del grupo.
 rules_version = '2';
@@ -25,17 +26,36 @@ service cloud.firestore {
     function soloMeAgrego(antes, despues) {
       return despues.hasAll(antes) && despues.size() == antes.size() + 1 && yo() in despues;
     }
+    // Solo cambia mi propia entrada en miembrosInfo (mi nombre y correo)
+    function soloMiInfo(antes, despues) {
+      return despues.get('miembrosInfo', {}).diff(antes.get('miembrosInfo', {})).affectedKeys().hasOnly([yo()]);
+    }
+    function cambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
+    }
+    // El código personal que la cuenta está usando para entrar (se guarda en su documento de usuario en el mismo lote)
+    function miCodigo() {
+      return getAfter(/databases/$(database)/documents/usuarios/$(yo())).data.get('codigo', '');
+    }
+    function codigoPersonal(c) { return get(/databases/$(database)/documents/codigos/$(c)).data; }
+    function codigoValido(fid) {
+      return miCodigo() != ''
+        && exists(/databases/$(database)/documents/codigos/$(miCodigo()))
+        && codigoPersonal(miCodigo()).familiaId == fid
+        && codigoPersonal(miCodigo()).tipo == 'perfil';
+    }
 
     match /usuarios/{uid} {
       allow read, write: if autenticado() && yo() == uid;
     }
 
-    // Códigos: tipo "admin" (acceso total) o "perfil" (liga la cuenta a un familiar)
+    // Códigos personales (tipo "perfil"): ligan la cuenta a un familiar. Ya no se crean códigos de administrador.
     match /codigos/{codigo} {
       allow get: if autenticado();
       allow list: if false;
       allow create: if autenticado()
         && request.resource.data.keys().hasOnly(['familiaId', 'perfilId', 'tipo'])
+        && request.resource.data.tipo == 'perfil'
         && yo() in admins(familiaDespues(request.resource.data.familiaId));
       allow delete: if autenticado() && yo() in admins(familia(resource.data.familiaId));
       allow update: if false;
@@ -45,25 +65,32 @@ service cloud.firestore {
       allow create: if autenticado()
         && request.resource.data.creador == yo()
         && request.resource.data.miembros == [yo()]
-        && request.resource.data.admins == [yo()];
+        && request.resource.data.admins == [yo()]
+        && request.resource.data.get('miembrosInfo', {}).keys().hasOnly([yo()]);
 
       allow read: if esMiembro(fid);
 
-      allow update: if esAdmin(fid)
-        // Un familiar puede salirse (quitarse de miembros)
-        || (esMiembro(fid)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros', 'admins'])
+      // Administrador: edita el grupo; solo el creador cambia quién es administrador
+      // y nadie puede quitar al creador
+      allow update: if (esAdmin(fid)
+            && request.resource.data.creador == resource.data.creador
+            && resource.data.creador in request.resource.data.miembros
+            && resource.data.creador in admins(request.resource.data)
+            && (admins(request.resource.data) == admins(resource.data) || yo() == resource.data.creador))
+        // Cualquier miembro anota su nombre y correo
+        || (esMiembro(fid) && cambia(['miembrosInfo']) && soloMiInfo(resource.data, request.resource.data))
+        // Un familiar puede salirse (el creador no)
+        || (esMiembro(fid) && yo() != resource.data.creador
+            && cambia(['miembros', 'admins', 'miembrosInfo'])
             && !(yo() in request.resource.data.miembros)
-            && !(yo() in admins(request.resource.data)))
-        // Unirse con código personal (solo se agrega a miembros)
-        || (autenticado()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros'])
-            && soloMeAgrego(resource.data.miembros, request.resource.data.miembros))
-        // Unirse con código de administrador (se agrega a miembros y administradores)
-        || (autenticado()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros', 'admins'])
+            && !(yo() in admins(request.resource.data))
+            && soloMiInfo(resource.data, request.resource.data))
+        // Unirse SOLO con un código personal válido de este grupo
+        || (autenticado() && !(yo() in resource.data.miembros)
+            && cambia(['miembros', 'miembrosInfo'])
             && soloMeAgrego(resource.data.miembros, request.resource.data.miembros)
-            && soloMeAgrego(admins(resource.data), request.resource.data.admins));
+            && soloMiInfo(resource.data, request.resource.data)
+            && codigoValido(fid));
 
       allow delete: if false;
 
@@ -74,11 +101,15 @@ service cloud.firestore {
           // El familiar edita sus datos, pero no quién tiene acceso
           || (esMiembro(fid) && suyo(resource.data)
               && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['cuentas', 'cuentasInfo', 'codigo']))
-          // Ligarse con el código personal (en el mismo lote en que se une a la familia)
+          // Ligarse con el código personal de ESTE familiar (en el mismo lote en que se une a la familia)
           || (autenticado()
+              && !(yo() in familia(fid).miembros)
               && yo() in familiaDespues(fid).miembros
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cuentas', 'cuentasInfo'])
-              && soloMeAgrego(resource.data.get('cuentas', []), request.resource.data.cuentas));
+              && soloMeAgrego(resource.data.get('cuentas', []), request.resource.data.cuentas)
+              && request.resource.data.cuentasInfo.diff(resource.data.get('cuentasInfo', {})).affectedKeys().hasOnly([yo()])
+              && codigoValido(fid)
+              && codigoPersonal(miCodigo()).perfilId == pid);
       }
 
       match /medicos/{id} {
@@ -86,13 +117,13 @@ service cloud.firestore {
       }
 
       match /{coleccion}/{id} {
-        allow read: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+        allow read: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
           && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data)));
-        allow create: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+        allow create: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
           && (esAdmin(fid) || (esMiembro(fid) && registroValido(fid, request.resource.data)));
-        allow update: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+        allow update: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
           && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data) && registroValido(fid, request.resource.data)));
-        allow delete: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas']
+        allow delete: if coleccion in ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
           && (esAdmin(fid) || (esMiembro(fid) && suyo(resource.data)));
 
         // Partes de los archivos de recetas y estudios
