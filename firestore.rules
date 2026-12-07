@@ -3,6 +3,7 @@
 //  - Cada familia solo ve lo suyo.
 //  - Administrador: solo quien creó el grupo (el creador puede quitar a otros administradores).
 //  - Ya no existe código de administrador: solo se entra con el código personal de un familiar.
+//  - Celulares: si el grupo lo pide, cada equipo nuevo espera la aprobación de un administrador.
 //  - Familiar: solo ve y edita los registros de los perfiles a los que está ligada su cuenta
 //    (campo "cuentas" de cada registro). Los médicos son un directorio compartido del grupo.
 rules_version = '2';
@@ -114,6 +115,21 @@ service cloud.firestore {
 
       match /medicos/{id} {
         allow read, write: if esMiembro(fid);
+      }
+
+      // Celulares y navegadores de cada cuenta: «{uid}_{equipo}». Si el grupo pide aprobación,
+      // un equipo nuevo se registra «pendiente» y solo un administrador lo aprueba.
+      match /dispositivos/{id} {
+        allow read: if esAdmin(fid) || (esMiembro(fid) && id.matches(yo() + '_.+'));
+        allow create: if esMiembro(fid)
+          && id.matches(yo() + '_.+')
+          && request.resource.data.uid == yo()
+          && (request.resource.data.estado == 'pendiente'
+              || (request.resource.data.estado == 'aprobado'
+                  && (yo() == familia(fid).creador || !familia(fid).get('aprobarCelulares', false))));
+        allow update: if esAdmin(fid)
+          || (esMiembro(fid) && resource.data.uid == yo() && cambia(['ultimo', 'nombre']));
+        allow delete: if esAdmin(fid) || (esMiembro(fid) && resource.data.uid == yo());
       }
 
       match /{coleccion}/{id} {

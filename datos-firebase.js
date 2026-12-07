@@ -20,6 +20,19 @@ import {
 
 const TAM_PARTE = 700000;
 const LETRAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+/** Identificador de este navegador (se guarda en el equipo) y un nombre legible. */
+function idCelular() {
+  let id = localStorage.getItem('sf_dispositivo');
+  if (!id) { id = (crypto.randomUUID?.() || String(Math.random()).slice(2) + Date.now()).replace(/-/g, '').slice(0, 16); localStorage.setItem('sf_dispositivo', id); }
+  return id;
+}
+function nombreCelular() {
+  const ua = navigator.userAgent;
+  const so = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : 'equipo';
+  const nav = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Navegador';
+  return `${nav} en ${so}`;
+}
+
 const COLECCIONES_PERSONALES = ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos'];
 
 export function crearDatos(config) {
@@ -116,6 +129,12 @@ export function crearDatos(config) {
       await b.commit();
     },
 
+    /** Celulares: este equipo y, para el administrador, aprobar / quitar / configurar. */
+    idCelular, nombreCelular,
+    aprobarCelular(fid, id) { return updateDoc(doc(col(fid, 'dispositivos'), id), { estado: 'aprobado' }); },
+    quitarCelular(fid, id) { return deleteDoc(doc(col(fid, 'dispositivos'), id)); },
+    configurarCelulares(fid, aprobar, max) { return updateDoc(fam(fid), { aprobarCelulares: aprobar, maxCelulares: max }); },
+
     /** Solo administrador: liga una cuenta del grupo a un familiar (verá solo lo de ese familiar). */
     ligarCuenta(fid, perfilId, uid, email) {
       return updateDoc(doc(col(fid, 'perfiles'), perfilId), { cuentas: arrayUnion(uid), [`cuentasInfo.${uid}`]: email || '' });
@@ -157,12 +176,34 @@ export function crearDatos(config) {
         for (const c of ['perfiles', 'citas', 'medicamentos', 'mediciones', 'documentos', 'vacunas', 'gastos']) {
           quitarDatos.push(onSnapshot(propio(c), (s) => alCambiar(c, s.docs.map((d) => ({ ...d.data(), id: d.id }))), alError));
         }
+        if (esAdmin) quitarDatos.push(onSnapshot(col(fid, 'dispositivos'), (s) => alCambiar('dispositivos', s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}));
+        else alCambiar('dispositivos', []);
         const desde = Date.now() - 30 * 864e5;
         const qTomas = esAdmin ? query(col(fid, 'tomas'), where('registrada', '>=', desde)) : propio('tomas');
         quitarDatos.push(onSnapshot(qTomas, (s) => alCambiar('tomas', s.docs.map((d) => ({ ...d.data(), id: d.id })).filter((t) => t.registrada >= desde)), alError));
       };
+      // Este navegador: se registra y espera la aprobación del administrador (si el grupo la pide)
+      let quitarCel = null, estadoCel = '';
+      const vigilarCelular = () => {
+        if (quitarCel) return;
+        const ref = doc(col(fid, 'dispositivos'), `${uid}_${idCelular()}`);
+        quitarCel = onSnapshot(ref, async (s) => {
+          if (s.exists()) {
+            const e = s.data().estado || 'pendiente';
+            if (e === 'aprobado' && estadoCel !== 'aprobado') updateDoc(ref, { ultimo: Date.now() }).catch(() => {});
+            estadoCel = e; alCambiar('celular', e); return;
+          }
+          if (s.metadata.fromCache) return;
+          try {
+            const f = (await getDoc(fam(fid))).data() || {};
+            const ok = !f.aprobarCelulares || f.creador === uid;
+            await setDoc(ref, { uid, nombre: nombreCelular(), email: auth.currentUser?.email || '', estado: ok ? 'aprobado' : 'pendiente', app: 'Web', creado: Date.now(), ultimo: Date.now() });
+          } catch { alCambiar('celular', 'error'); }
+        }, () => alCambiar('celular', 'error'));
+      };
       const quitarFam = onSnapshot(fam(fid), (s) => {
         const f = s.exists() ? { id: s.id, ...s.data() } : null;
+        if (f && (f.miembros || []).includes(uid)) vigilarCelular();
         const esAdmin = !!f && (f.admins ? f.admins.includes(uid) : f.creador === uid);
         alCambiar('familia', f);
         if (esAdmin !== rol) { rol = esAdmin; alCambiar('rol', esAdmin); conRol(esAdmin); }
@@ -170,7 +211,7 @@ export function crearDatos(config) {
         // El administrador sacó esta cuenta del grupo
         if (e?.code === 'permission-denied') { detenerDatos(); alCambiar('sinAcceso', true); } else alError(e);
       });
-      return () => { quitarFam(); detenerDatos(); };
+      return () => { quitarFam(); detenerDatos(); quitarCel?.(); };
     },
 
     /** Guarda sin esperar al servidor: funciona sin internet y se sube al reconectar. */

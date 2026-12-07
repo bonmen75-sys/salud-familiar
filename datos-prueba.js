@@ -102,12 +102,16 @@ export function crearDatosPrueba() {
     },
     escuchar(fid, uid, cb) {
       const o = { fid, uid, cb, rol: null }; oyentes.add(o); setTimeout(emitir, 0);
+      setTimeout(() => { cb('celular', 'aprobado'); cb('dispositivos', []); }, 0);
       return () => oyentes.delete(o);
     },
     guardar(fid, c, id, obj) {
       const i = id || nuevoId(); const limpio = { ...obj }; delete limpio.id;
       bd.familias[fid][c][i] = limpio; grabar(); return i;
     },
+    idCelular: () => 'prueba', nombreCelular: () => 'Navegador de prueba',
+    async aprobarCelular() {}, async quitarCelular() {},
+    async configurarCelulares(fid, aprobar, max) { Object.assign(bd.familias[fid], { aprobarCelulares: aprobar, maxCelulares: max }); grabar(); emitir(); },
     borrar(fid, c, id) { delete bd.familias[fid][c][id]; grabar(); },
     ajustarCuentas(fid, c, id, cuentas) { if (bd.familias[fid][c][id]) { bd.familias[fid][c][id].cuentas = cuentas; grabar(); } },
     subirDocumento(fid, datos, bytes) {

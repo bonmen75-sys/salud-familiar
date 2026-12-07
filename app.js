@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -20,6 +20,7 @@ const MAX_ARCHIVO = 6 * 1024 * 1024;
 const S = {
   usuario: null, cargando: true, fid: null, familia: null, esAdmin: false,
   perfiles: [], medicos: [], citas: [], medicamentos: [], mediciones: [], documentos: [], tomas: [], vacunas: [], gastos: [],
+  celular: 'revisando', dispositivos: [],
   vista: 'inicio', param: '', filtro: '', pestanaCitas: 0, buscar: '', verInactivos: false, filtroTipoDoc: '', buscarMedico: ''
 };
 let D = null;
@@ -98,6 +99,8 @@ const P = {
   clip: 'M16.5 6v11.5a4 4 0 01-8 0V5a2.5 2.5 0 015 0v10.5a1 1 0 01-2 0V6H10v9.5a2.5 2.5 0 005 0V5a4 4 0 00-8 0v12.5a5.5 5.5 0 0011 0V6h-1.5z',
   chat: 'M20 2H4a2 2 0 00-2 2v18l4-4h14a2 2 0 002-2V4a2 2 0 00-2-2z',
   abrir: 'M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  celular: 'M16 1H8a2.5 2.5 0 00-2.5 2.5v17A2.5 2.5 0 008 23h8a2.5 2.5 0 002.5-2.5v-17A2.5 2.5 0 0016 1zm-2 20h-4v-1h4v1zm3.25-3H6.75V4h10.5v14z',
+  web: 'M12 2a10 10 0 100 20 10 10 0 000-20zm6.93 6h-2.95a15.6 15.6 0 00-1.38-3.56A8 8 0 0118.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14a7.9 7.9 0 010-4h3.38a16.5 16.5 0 000 4H4.26zm.81 2h2.95c.32 1.25.78 2.45 1.38 3.56A8 8 0 015.07 16zm2.95-8H5.07a8 8 0 014.33-3.56A15.6 15.6 0 008.02 8zM12 19.96A14.1 14.1 0 0110.09 16h3.82A14.1 14.1 0 0112 19.96zM14.34 14H9.66a14.7 14.7 0 010-4h4.68a14.7 14.7 0 010 4zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8 8 0 01-4.33 3.56zM16.36 14a16.5 16.5 0 000-4h3.38a7.9 7.9 0 010 4h-3.38z',
   candado: 'M18 8h-1V6a5 5 0 00-10 0v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zm-6 9a2 2 0 110-4 2 2 0 010 4zm3.1-9H8.9V6a3.1 3.1 0 016.2 0v2z',
   copiar: 'M16 1H4a2 2 0 00-2 2v14h2V3h12V1zm3 4H8a2 2 0 00-2 2v14a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2zm0 16H8V7h11v14z'
 };
@@ -458,9 +461,12 @@ async function iniciar() {
   setInterval(() => { if (S.fid && !hojas.length && !document.activeElement?.matches('input,textarea,select')) pintarVista(); }, 60000);
 }
 
+let esperaCelular = null;
 function activarFamilia(fid) {
   dejarDeEscuchar?.(); dejarDeEscuchar = null;
-  S.fid = fid; S.familia = null; S.esAdmin = false;
+  S.fid = fid; S.familia = null; S.esAdmin = false; S.celular = 'revisando'; S.dispositivos = [];
+  clearTimeout(esperaCelular);
+  esperaCelular = setTimeout(() => { if (S.celular === 'revisando') { S.celular = 'error'; pintar(); } }, 6000);
   for (const c of ['perfiles', 'medicos', 'citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']) S[c] = [];
   if (S.usuario) LS.set('familia_' + S.usuario.uid, fid);
   if (!fid) return;
@@ -470,6 +476,7 @@ function activarFamilia(fid) {
       aviso('Ya no tienes acceso a este grupo familiar');
       activarFamilia(null); location.hash = ''; pintar(); return;
     }
+    if (c === 'celular') { const antes = S.celular; S.celular = datos; if (antes !== datos) pintar(); return; }
     if (c === 'rol') S.esAdmin = datos; else S[c] = datos;
     if (c === 'familia' && datos) revisarMiCuenta(datos);
     clearTimeout(t); t = setTimeout(() => { pintarVista(); revisarAvisos(); sincronizarCuentas(); }, 60);
@@ -514,7 +521,17 @@ function sincronizarCuentas() {
 
 let modo = '';
 function pintar() {
-  const nuevo = S.cargando && !S.fid ? 'cargando' : !S.usuario ? 'acceso' : !S.fid ? 'familia' : 'app';
+  const nuevo = S.cargando && !S.fid ? 'cargando' : !S.usuario ? 'acceso' : !S.fid ? 'familia'
+    : S.celular === 'pendiente' ? 'espera' : S.celular === 'revisando' ? 'cargando' : 'app';
+  if (nuevo === 'espera') {
+    modo = nuevo;
+    pantallaCompleta(`<div class="acceso" style="text-align:center">${I('candado', 'logo')}<h2>Este equipo espera aprobación</h2>
+      <p>Por seguridad, el administrador del grupo aprueba cada celular o navegador nuevo. Ya le avisamos; en cuanto lo apruebe, la app se abre sola.</p>
+      <div class="tarjeta" style="text-align:left"><b>${esc(D.nombreCelular?.() || 'Este equipo')}</b><div class="t-chico">${esc(S.usuario?.email || '')}</div></div>
+      <button class="btn" id="espSalir" style="margin-top:1rem">Cerrar sesión</button>${PIE}</div>`);
+    $('#espSalir').onclick = () => ACC.cerrarSesion();
+    return;
+  }
   if (nuevo === 'cargando') { modo = nuevo; pantallaCompleta('<p>Cargando…</p>'); return; }
   if (nuevo === 'acceso') { if (modo !== 'acceso') pintarAcceso(); modo = nuevo; return; }
   if (nuevo === 'familia') { if (modo !== 'familia') pintarFamiliaInicial(); modo = nuevo; return; }
@@ -708,6 +725,8 @@ VISTAS.inicio = () => {
     titulo: S.familia?.nombre || 'Salud Familiar', sub: S.esAdmin ? 'Administrador · ves a toda la familia' : 'Ves solo tu información',
     fab: ['Cita', 'cita', ''],
     html: `<div><p class="t-grande">Hola${nombre ? ', ' + esc(nombre) : ''}</p><div class="t-chico">${esc(fmtFecha(ahora))}</div></div>
+      ${S.esAdmin && S.dispositivos.some((d) => d.estado !== 'aprobado') ? (() => { const n = S.dispositivos.filter((d) => d.estado !== 'aprobado').length;
+        return `<div class="aviso click" data-ir="familia">${I('candado')}<div class="crece"><b>${n === 1 ? '1 celular espera tu aprobación' : `${n} celulares esperan tu aprobación`}</b></div><span>Ver ›</span></div>`; })() : ''}
       ${en24.length ? `<div class="aviso">${I('reloj')}<div><b>${en24.length === 1 ? 'Cita en menos de 24 horas' : `${en24.length} citas en menos de 24 horas`}</b><br>${esc(nombreDe(en24[0].perfilId))} · ${esc(fmtFechaHora(en24[0].fecha))}</div></div>` : ''}
       ${chipsPerfiles(S.filtro)}
       <div class="t-seccion"><span class="crece">Próximas citas</span><button class="btn chico" data-ir="citas">Ver todas</button></div>
@@ -780,7 +799,8 @@ VISTAS.familia = () => {
     titulo: 'Familia', sub: S.esAdmin ? 'Administrador' : '', fab: S.esAdmin ? ['Familiar', 'perfilEditar', ''] : null,
     html: `${f && S.esAdmin ? `<div class="tarjeta"><div class="t-titulo">${esc(f.nombre)}</div>
       <div class="caja" style="margin-top:.6rem">Para invitar a un familiar, entra a su ficha y toca <b>Invitar</b>: recibirá un código personal y solo verá lo suyo.</div></div>
-      <div class="t-seccion">Cuentas conectadas</div>${tarjetasCuentas(f)}`
+      <div class="t-seccion">Cuentas conectadas</div>${tarjetasCuentas(f)}
+      <div class="t-seccion">Celulares conectados</div>${tarjetasCelulares(f)}`
     : f ? `<div class="caja">Grupo «${esc(f.nombre)}». Aquí ves solo tu información; el administrador ve la de toda la familia.</div>` : ''}
       <div class="t-seccion">${S.esAdmin ? 'Integrantes' : 'Mi perfil'}</div>
       ${S.perfiles.length ? [...S.perfiles].sort(porNombre).map((p) => `<article class="tarjeta click" data-ir="perfil/${esc(p.id)}"><div class="fila">
@@ -1521,6 +1541,28 @@ function repetidos(m) {
   return S.medicamentos.filter((x) => x.id !== m.id && x.activo !== false && x.perfilId === m.perfilId && claveNombre(x.nombre) === k);
 }
 
+// ---- Celulares aprobados (solo administrador)
+function tarjetasCelulares(f) {
+  const max = f.maxCelulares || 2, on = !!f.aprobarCelulares;
+  const esteId = `${S.usuario.uid}_${D.idCelular?.() || ''}`;
+  const lista = [...S.dispositivos].sort((a, b) => (a.estado === 'aprobado') - (b.estado === 'aprobado') || (b.ultimo || 0) - (a.ultimo || 0));
+  const config = `<div class="tarjeta"><div class="fila"><div class="crece"><b>Pedir mi aprobación para celulares nuevos</b>
+      <div class="t-chico">${on ? 'Cada celular o navegador nuevo queda en espera hasta que lo apruebes. Aunque alguien tenga el APK y una contraseña, no entra sin tu permiso.' : 'Apagado: cualquier celular entra con la cuenta y contraseña.'}</div></div>
+      <input type="checkbox" style="width:1.6rem;height:1.6rem;accent-color:var(--pri);flex:none" data-cambio="aprobarCelulares" ${on ? 'checked' : ''} aria-label="Pedir aprobación"></div>
+    ${on ? `<div class="t-chico" style="margin-top:.5rem">Máximo de celulares por cuenta</div><div class="chips">${[1, 2, 3].map((n) => `<button class="chip ${n === max ? 'on' : ''}" data-acc="maxCelulares" data-id="${n}">${n}</button>`).join('')}</div>` : ''}</div>`;
+  return config + lista.map((d) => {
+    const pend = d.estado !== 'aprobado', este = d.id === esteId;
+    const cuenta = f.miembrosInfo?.[d.uid]?.nombre || d.email || '';
+    return `<article class="tarjeta ${pend ? 'franja' : ''}" style="--color:var(--ambar)"><div class="fila">
+      <span style="color:${pend ? 'var(--ambar)' : 'var(--pri)'}">${I(d.app === 'Web' ? 'web' : 'celular')}</span>
+      <div class="crece"><b>${esc(d.nombre || 'Celular')}${este ? ' (este)' : ''}</b>
+        <div class="t-chico">${esc([cuenta, d.app, d.ultimo ? 'Último uso: ' + fmtFechaHora(d.ultimo) : ''].filter(Boolean).join(' · '))}</div></div>
+      <span class="eti ${pend ? 'ambar' : 'verde'}">${pend ? 'Espera aprobación' : 'Aprobado'}</span></div>
+      <div class="fila" style="margin-top:.5rem">${pend ? `<button class="btn chico pri" data-acc="aprobarCel" data-id="${esc(d.id)}">Aprobar</button>` : ''}
+        ${este ? '' : `<button class="btn chico peligro" data-acc="quitarCel" data-id="${esc(d.id)}">${pend ? 'Rechazar' : 'Quitar'}</button>`}</div></article>`;
+  }).join('');
+}
+
 // ---- Vacunas
 const VACUNAS_COMUNES = ['Influenza', 'COVID-19', 'Neumococo', 'Tétanos (Td)', 'Hepatitis B', 'Herpes zóster', 'VPH', 'Sarampión (SRP)'];
 const DOSIS_VACUNA = ['Única', '1.ª dosis', '2.ª dosis', '3.ª dosis', 'Refuerzo', 'Anual'];
@@ -1706,6 +1748,21 @@ const ACC = {
   verDoc: (el) => verDocumento(el.dataset.id),
   proximas24: () => hojaProximas(),
   vacuna: (el) => formVacuna(el.dataset.id, el.dataset.perfil),
+  aprobarCel: async (el) => {
+    const d = S.dispositivos.find((x) => x.id === el.dataset.id); if (!d) return;
+    const max = S.familia?.maxCelulares || 2;
+    const ya = S.dispositivos.filter((x) => x.uid === d.uid && x.estado === 'aprobado' && x.id !== d.id).length;
+    if (S.familia?.aprobarCelulares && ya >= max) { aviso(`Esa cuenta ya tiene ${ya} aprobado${ya === 1 ? '' : 's'} (máximo ${max}). Quita uno primero.`); return; }
+    try { await D.aprobarCelular(S.fid, d.id); aviso('Celular aprobado'); } catch (e) { aviso(traducirError(e)); }
+  },
+  quitarCel: async (el) => {
+    const d = S.dispositivos.find((x) => x.id === el.dataset.id); if (!d) return;
+    const pend = d.estado !== 'aprobado';
+    if (!(await confirmar(pend ? '¿Rechazar este celular?' : '¿Quitar este celular?', `${d.nombre} dejará de abrir la app.` +
+      (S.familia?.aprobarCelulares ? ' Si vuelve a entrar, tendrá que esperar tu aprobación.' : ' Activa «Pedir mi aprobación» para que no pueda volver a entrar solo.')))) return;
+    try { await D.quitarCelular(S.fid, d.id); aviso('Celular quitado'); } catch (e) { aviso(traducirError(e)); }
+  },
+  maxCelulares: async (el) => { try { await D.configurarCelulares(S.fid, true, +el.dataset.id); } catch (e) { aviso(traducirError(e)); } },
   gasto: (el) => formGasto(el.dataset.id, el.dataset.perfil),
   anioGastos: (el) => { S.anioGastos = +el.dataset.id; pintarVista(); },
   resumenPdf: (el) => { const p = perfil(el.dataset.id); if (p) imprimirHtml(resumenHtml(p)); },
@@ -1725,7 +1782,11 @@ const ACC = {
     const uid = el.dataset.uid;
     const { nombre, correo, perfilesDe } = infoCuenta(f, uid);
     if (!(await confirmar('¿Sacar del grupo?', `${nombre || correo || 'Esta cuenta'} ya no podrá ver nada del grupo. Solo podrá volver con un código personal.`, 'Sacar'))) return;
-    try { await D.sacarDelGrupo(S.fid, uid, perfilesDe.map((p) => p.id)); aviso('Cuenta sacada del grupo'); } catch (e) { aviso(traducirError(e)); }
+    try {
+      await D.sacarDelGrupo(S.fid, uid, perfilesDe.map((p) => p.id));
+      for (const d of S.dispositivos.filter((x) => x.uid === uid)) D.quitarCelular(S.fid, d.id).catch(() => {});
+      aviso('Cuenta sacada del grupo');
+    } catch (e) { aviso(traducirError(e)); }
   },
   ligarCuenta: (el) => {
     const f = S.familia; if (!f) return;
@@ -1796,6 +1857,8 @@ document.addEventListener('change', (e) => {
     const c = S.citas.find((x) => x.id === el.dataset.id); if (!c) return;
     const lista = (c.checklist || []).map((x, i) => i === +el.dataset.i ? { ...x, hecho: el.checked } : x);
     guardarReg('citas', c.id, { ...c, checklist: lista });
+  } else if (t === 'aprobarCelulares') {
+    D.configurarCelulares(S.fid, el.checked, S.familia?.maxCelulares || 2).catch((e) => aviso(traducirError(e)));
   } else if (t === 'verInactivos') {
     S.verInactivos = el.checked; pintarVista();
   } else if (t === 'perfilAviso') {
