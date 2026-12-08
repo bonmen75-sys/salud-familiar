@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.5.2';
+const VERSION = '1.5.3';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -825,6 +825,11 @@ VISTAS.inicio = () => {
     html: `<div><p class="t-grande">Hola${nombre ? ', ' + esc(nombre) : ''}</p><div class="t-chico">${esc(fmtFecha(ahora))}</div></div>
       ${S.esAdmin && S.dispositivos.some((d) => d.estado !== 'aprobado') ? (() => { const n = S.dispositivos.filter((d) => d.estado !== 'aprobado').length;
         return `<div class="aviso click" data-ir="familia">${I('candado')}<div class="crece"><b>${n === 1 ? '1 celular espera tu aprobación' : `${n} celulares esperan tu aprobación`}</b></div><span>Ver ›</span></div>`; })() : ''}
+      ${(() => { const ahora2 = Date.now(); const l = S.citas.filter((c) => c.estado === 'Programada' && c.fecha < ahora2 - 2 * 3600e3 && c.fecha > ahora2 - 14 * 864e5 && (!S.filtro || c.perfilId === S.filtro)).sort((a, b) => b.fecha - a.fecha);
+        return l.length ? `<div class="tarjeta" style="background:var(--verde-claro);border-color:transparent"><b style="color:var(--verde)">✅ ¿Cómo les fue? Completa estas consultas</b>
+          <div class="t-chico">Anota diagnóstico, indicaciones y recetas surtidas; pasan al historial.</div>
+          ${l.map((c) => `<div class="fila" style="margin-top:.45rem"><div class="crece"><b>${esc(c.motivo || 'Cita médica')}</b><div class="t-chico">${esc(nombreDe(c.perfilId))} · ${esc(fmtFechaHora(c.fecha))}</div></div>
+            <button class="btn chico" data-acc="completar" data-id="${esc(c.id)}">Completar</button></div>`).join('')}</div>` : ''; })()}
       ${tarjetaFaltantes(S.filtro)}${tarjetaSinConsulta(S.filtro)}
       ${en24.length ? `<div class="aviso">${I('reloj')}<div><b>${en24.length === 1 ? 'Cita en menos de 24 horas' : `${en24.length} citas en menos de 24 horas`}</b><br>${esc(nombreDe(en24[0].perfilId))} · ${esc(fmtFechaHora(en24[0].fecha))}</div></div>` : ''}
       ${chipsPerfiles(S.filtro)}
