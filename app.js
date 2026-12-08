@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.1';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -190,6 +190,52 @@ function medsPorRecetar(c) {
   return S.medicamentos.filter((m) => m.perfilId === c.perfilId && m.activo !== false && m.necesitaReceta
     && (!m.medicoId || !c.medicoId || m.medicoId === c.medicoId)).sort(porNombre);
 }
+/** Recetas de la cita: las que tocan pedir (programada) más las ya marcadas (aunque la cita ya pasó). */
+function recetasDeCita(c) {
+  const marcadas = Object.keys(c.recetas || {});
+  const porPedir = c.estado === 'Programada' ? medsPorRecetar(c) : [];
+  const extra = S.medicamentos.filter((m) => marcadas.includes(m.id) && !porPedir.some((p) => p.id === m.id));
+  return [...porPedir, ...extra].sort(porNombre);
+}
+const ESTADOS_RECETA = { surtido: ['✅ Surtido', 'verde'], falta: ['⏳ Falta surtir', 'ambar'], no: ['❌ No lo recetaron', 'gris'] };
+/** Recetado y falta surtir (faltante en farmacia), de todas las citas. */
+function faltantesPorSurtir(filtro) {
+  return S.citas.flatMap((c) => Object.entries(c.recetas || {}).filter(([, e]) => e === 'falta')
+    .map(([id]) => ({ c, m: S.medicamentos.find((x) => x.id === id) })).filter((x) => x.m))
+    .filter((x) => !filtro || x.c.perfilId === filtro).sort((a, b) => a.c.fecha - b.c.fecha);
+}
+function tarjetaFaltantes(filtro) {
+  const l = faltantesPorSurtir(filtro);
+  if (!l.length) return '';
+  return `<div class="tarjeta" style="background:var(--ambar-claro);border-color:transparent"><b style="color:var(--ambar)">⏳ Recetados que faltan por surtir</b>
+    ${l.map(({ c, m }) => `<div class="fila" style="margin-top:.45rem"><div class="crece"><b>${esc(m.nombre)}</b>${m.dosis ? ` · ${esc(m.dosis)}` : ''}
+      <div class="t-chico">${esc(nombreDe(c.perfilId))} · receta del ${esc(fmtFecha(c.fecha))}</div></div>
+      <button class="btn chico" data-acc="surtir" data-id="${esc(c.id)}" data-med="${esc(m.id)}">Ya lo surtí</button></div>`).join('')}</div>`;
+}
+/** Cambia el estado de una receta; al marcar «surtido» puede sumar las piezas a las existencias. */
+function marcarReceta(c, medId, estado, piezas = 0) {
+  const recetas = { ...(c.recetas || {}) };
+  if (estado == null) delete recetas[medId]; else recetas[medId] = estado;
+  guardarReg('citas', c.id, { ...c, recetas });
+  const m = S.medicamentos.find((x) => x.id === medId);
+  if (estado === 'surtido' && piezas > 0 && m) guardarReg('medicamentos', m.id, { ...m, existencia: (existencia(m)?.restante || 0) + piezas, existenciaFecha: Date.now() });
+}
+function hojaReceta(c, m, soloSurtir) {
+  abrirHoja(m.nombre, `${m.dosis ? `<div class="t-chico">${esc(m.dosis)}</div>` : ''}
+    ${soloSurtir ? '' : `<button class="btn ancho" data-r="falta">⏳ Recetado, falta surtir</button>
+      <button class="btn ancho" data-r="no">❌ No lo recetaron</button>${(c.recetas || {})[m.id] ? '<button class="btn ancho" data-r="">Quitar marca</button>' : ''}
+      <div class="t-seccion">O si ya lo surtieron</div>`}
+    <label class="campo">¿Cuántas te dieron? (opcional, se suman a lo que le queda)<input id="rPz" inputmode="decimal"></label>
+    <button class="btn ok ancho" data-r="surtido">✅ Recetado y surtido</button>`, (h) => {
+    $$('[data-r]', h).forEach((b) => b.onclick = async () => {
+      const e = b.dataset.r || null;
+      const pz = parseFloat(String($('#rPz', h).value).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
+      marcarReceta(c, m.id, e, pz);
+      await cerrarHoja(); aviso('Guardado');
+    });
+  });
+}
+
 const textoRecetas = (c) => medsPorRecetar(c).map((m) => m.nombre + (m.dosis ? ` (${m.dosis})` : '')).join(', ');
 
 function textoCita(c) {
@@ -271,6 +317,13 @@ function etiquetaExistencia(m) {
   const ex = m.activo !== false && existencia(m); if (!ex) return '';
   const cls = ex.restante <= 0 ? 'rojo' : ex.dias <= (m.avisoDias || 7) ? 'ambar' : 'gris';
   return `<span class="eti ${cls}">${ex.restante <= 0 ? 'Se acabó' : `Quedan ${fmtNum(ex.restante)} · ${ex.dias} día${ex.dias === 1 ? '' : 's'}`}</span>`;
+}
+
+/** Horarios cada N horas a partir de la primera toma: ('07:30', 8) → 07:30, 15:30, 23:30. */
+function horariosCada(primera, horas) {
+  const ini = minutosDe(primera);
+  return Array.from({ length: Math.floor(24 / horas) }, (_, k) => (ini + k * horas * 60) % 1440).sort((a, b) => a - b)
+    .map((x) => `${pad(Math.floor(x / 60))}:${pad(x % 60)}`);
 }
 
 function textoFrecuencia(m) {
@@ -361,17 +414,32 @@ function revisarAvisos() {
     }
   }
   const hoy = inicioDia(ahora), dia = claveDia(hoy);
+  // Mis fichas suenan a su hora; las de otros familiares solo si no las marcan a tiempo
+  const uid = S.usuario?.uid, retraso = LS.get('retrasoOtros', 15);
+  const mias = new Set(S.perfiles.filter((p) => (p.cuentas || []).includes(uid)).map((p) => p.id));
+  const tomadas = new Set(S.tomas.map((t) => idToma(t.medId, t.dia, t.hora)));
+  // Un solo aviso por familiar y hora, con los medicamentos que nadie ha marcado
+  const grupos = new Map();
   for (const m of S.medicamentos) {
     if (!m.activo || !aplica(m.perfilId)) continue;
     if (m.inicio && inicioDia(m.inicio) > hoy) continue;
     if (m.fin && inicioDia(m.fin) < hoy) continue;
     if (!tocaEnDia(m, hoy)) continue;
     for (const h of m.horarios || []) {
-      const t = hoy + minutosDe(h) * 6e4, k = `m_${m.id}_${dia}_${h}`;
-      if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
-        nuevos.push(k);
-        notificar(`💊 ${m.nombre} · ${nombreDe(m.perfilId)}`, [`${h} h`, m.dosis, m.indicaciones].filter(Boolean).join(' · '), k);
-      }
+      if (tomadas.has(idToma(m.id, dia, h))) continue; // ya la marcaron
+      const k = `${m.perfilId}|${h}`;
+      if (!grupos.has(k)) grupos.set(k, { perfilId: m.perfilId, h, meds: [] });
+      grupos.get(k).meds.push(m);
+    }
+  }
+  for (const g of grupos.values()) {
+    const ajeno = !mias.has(g.perfilId), r = ajeno ? retraso : 0;
+    const t = hoy + (minutosDe(g.h) + r) * 6e4, k = `g_${g.perfilId}_${dia}_${g.h}`;
+    if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
+      nuevos.push(k);
+      const n = g.meds.length, quien = nombreDe(g.perfilId);
+      const titulo = ajeno && r ? `⚠️ ${quien} no ha marcado ${n === 1 ? 'su medicamento' : n + ' medicamentos'} de las ${g.h}` : `💊 ${quien} · ${g.h} h${n > 1 ? ` · ${n} medicamentos` : ''}`;
+      notificar(titulo, g.meds.sort(porNombre).map((m) => (n > 1 ? '• ' : '') + [m.nombre, m.dosis, m.indicaciones].filter(Boolean).join(' · ')).join('\n'), k);
     }
   }
   if (nuevos.length) LS.set('avisados', [...hechos, ...nuevos].slice(-400));
@@ -671,8 +739,11 @@ function tarjetaCita(c, completa = true) {
       <div class="progreso"><div style="width:${Math.round((hechos / lista.length) * 100)}%"></div></div>
       ${lista.map((x, i) => `<label class="check"><input type="checkbox" data-cambio="checkCita" data-id="${esc(c.id)}" data-i="${i}" ${x.hecho ? 'checked' : ''}><span class="${x.hecho ? 'tachado' : ''}">${esc(x.texto)}</span></label>`).join('')}
     </div>` : ''}
-    ${prog && medsPorRecetar(c).length ? `<div class="caja" style="margin-top:.5rem;background:#FFF4E0"><b>💊 Pedir receta de:</b>
-      ${medsPorRecetar(c).map((x) => `<div>• ${esc(x.nombre)}${x.dosis ? ` <span class="t-chico">${esc(x.dosis)}</span>` : ''}</div>`).join('')}</div>` : ''}
+    ${recetasDeCita(c).length ? `<div class="caja" style="margin-top:.5rem;background:var(--ambar-claro)"><b>💊 ${prog ? 'Pedir receta de:' : 'Recetas de esta consulta:'}</b>
+      ${completa ? '<div class="t-chico">Toca el estado de cada uno: surtido, falta surtir o no lo recetaron.</div>' : ''}
+      ${recetasDeCita(c).map((x) => { const e = (c.recetas || {})[x.id]; const [t, cls] = ESTADOS_RECETA[e] || ['Marcar', 'azul'];
+        return `<div class="fila" style="padding:.15rem 0"><span class="crece">• ${esc(x.nombre)}${x.dosis ? ` <span class="t-chico">${esc(x.dosis)}</span>` : ''}</span>
+          ${completa ? `<button class="eti ${cls}" style="border:0;cursor:pointer" data-acc="receta" data-id="${esc(c.id)}" data-med="${esc(x.id)}">${t}</button>` : (e && ESTADOS_RECETA[e] ? `<span class="eti ${cls}">${t}</span>` : '')}</div>`; }).join('')}</div>` : ''}
     ${completa && c.notas ? `<div class="caja" style="margin-top:.5rem"><b>Notas:</b> ${esc(c.notas)}</div>` : ''}
     ${completa && c.diagnostico ? `<div class="caja" style="margin-top:.5rem"><b>Diagnóstico:</b> ${esc(c.diagnostico)}</div>` : ''}
     ${completa && c.indicaciones ? `<div class="caja" style="margin-top:.5rem;background:var(--sec-claro)"><b>Indicaciones:</b> ${esc(c.indicaciones)}</div>` : ''}
@@ -727,6 +798,7 @@ VISTAS.inicio = () => {
     html: `<div><p class="t-grande">Hola${nombre ? ', ' + esc(nombre) : ''}</p><div class="t-chico">${esc(fmtFecha(ahora))}</div></div>
       ${S.esAdmin && S.dispositivos.some((d) => d.estado !== 'aprobado') ? (() => { const n = S.dispositivos.filter((d) => d.estado !== 'aprobado').length;
         return `<div class="aviso click" data-ir="familia">${I('candado')}<div class="crece"><b>${n === 1 ? '1 celular espera tu aprobación' : `${n} celulares esperan tu aprobación`}</b></div><span>Ver ›</span></div>`; })() : ''}
+      ${tarjetaFaltantes(S.filtro)}
       ${en24.length ? `<div class="aviso">${I('reloj')}<div><b>${en24.length === 1 ? 'Cita en menos de 24 horas' : `${en24.length} citas en menos de 24 horas`}</b><br>${esc(nombreDe(en24[0].perfilId))} · ${esc(fmtFechaHora(en24[0].fecha))}</div></div>` : ''}
       ${chipsPerfiles(S.filtro)}
       <div class="t-seccion"><span class="crece">Próximas citas</span><button class="btn chico" data-ir="citas">Ver todas</button></div>
@@ -760,6 +832,7 @@ VISTAS.meds = () => {
   return {
     titulo: 'Medicamentos', fab: ['Medicamento', 'med', ''],
     html: `${chipsPerfiles(S.filtro)}
+      ${tarjetaFaltantes(S.filtro)}
       ${tarjetaCumplimiento('Tomas cumplidas (7 días)' + (S.filtro ? ' · ' + nombreDe(S.filtro).split(' ')[0] : ''), cumplimiento(S.filtro))}
       <label class="check"><input type="checkbox" data-cambio="verInactivos" ${S.verInactivos ? 'checked' : ''}>Mostrar tratamientos terminados</label>
       ${lista.length ? lista.map(tarjetaMed).join('') : '<div class="vacio">Sin medicamentos. Toca «Medicamento» para agregar.</div>'}`
@@ -924,6 +997,12 @@ VISTAS.ajustes = () => {
           : `<div class="t-chico">${esc(p.nombre)}: preparando su calendario…</div>`).join('')}
         <div class="t-chico">Ábrelo con la cuenta de Google con que te lo compartieron. Después, en Google Calendar › Configuración › ese calendario › <b>Notificaciones de eventos</b>, pon <b>0 minutos antes</b> para que suene a la hora.</div>
       </div>` : ''}
+      <div class="t-seccion">Medicamentos de otros familiares</div>
+      <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
+        <div class="t-chico">Tus medicamentos suenan a su hora. Los de los demás te avisan solo si no los marcan como tomados a tiempo.</div>
+        <div class="chips">${[[0, 'A la misma hora'], [10, '10 min después'], [15, '15 min después'], [30, '30 min después']].map(([v, t]) => `<button class="chip ${LS.get('retrasoOtros', 15) === v ? 'on' : ''}" data-acc="retrasoOtros" data-id="${v}">${t}</button>`).join('')}</div>
+        <div class="t-chico">Para que tus propios medicamentos suenen a tiempo, tu ficha debe estar ligada a tu cuenta (Familia › Cuentas conectadas › Ligar a su ficha).</div>
+      </div>
       <div class="t-seccion">Apariencia</div>
       <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
         <div style="font-weight:600">Tema</div>
@@ -1055,10 +1134,15 @@ function formCompletar(id) {
   abrirHoja('Completar consulta', `<div class="caja">${esc(nombreDe(c.perfilId))} · ${esc(c.motivo)}<br>${esc(fmtFechaHora(c.fecha))}</div>
     <label class="campo">Diagnóstico o resumen<textarea id="kDiag" placeholder="Revisión general satisfactoria, presión 118/76…"></textarea></label>
     <label class="campo">Indicaciones o receta<textarea id="kInd" placeholder="Paracetamol 500 mg cada 8 h por 3 días…"></textarea></label>
+    ${recetasDeCita(c).length ? `<div class="t-seccion">Recetas</div><div class="t-chico">¿Qué pasó con cada medicamento? Los que falten por surtir te los recordamos hasta que los surtas.</div>
+      ${recetasDeCita(c).map((m) => `<label class="campo">${esc(m.nombre)}${m.dosis ? ` · ${esc(m.dosis)}` : ''}<select data-rec="${esc(m.id)}">
+        <option value="">— Sin marcar —</option>${Object.entries(ESTADOS_RECETA).map(([v, [t]]) => `<option value="${v}" ${(c.recetas || {})[m.id] === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}` : ''}
     <label class="check"><input type="checkbox" id="kSeg">Agendar cita de seguimiento al guardar</label>
     <button class="btn ok ancho" id="kOk">${I('ok')}Guardar en historial</button>`, (h) => {
     $('#kOk', h).onclick = async () => {
-      guardarReg('citas', c.id, { ...c, estado: 'Realizada', diagnostico: $('#kDiag', h).value.trim(), indicaciones: $('#kInd', h).value.trim() });
+      const recetas = { ...(c.recetas || {}) };
+      $$('[data-rec]', h).forEach((s) => { recetas[s.dataset.rec] = s.value; });
+      guardarReg('citas', c.id, { ...c, estado: 'Realizada', diagnostico: $('#kDiag', h).value.trim(), indicaciones: $('#kInd', h).value.trim(), recetas });
       const seg = $('#kSeg', h).checked;
       await cerrarHoja();
       aviso('Consulta guardada en el historial');
@@ -1092,7 +1176,8 @@ function formMed(id, perfilInicial) {
       <div id="dTxt" style="margin-top:.45rem;font-weight:600;color:var(--pri)"></div></div>
     <div><div class="t-seccion" style="margin:0 0 .3rem">Horarios de toma</div><div id="mHoras"></div>
       <div class="fila" style="margin-top:.4rem"><input class="buscar crece" type="time" id="mHora" value="08:00"><button type="button" class="btn" id="mAgregar">Agregar</button></div>
-      <div class="chips" style="margin-top:.5rem">${[['Cada 8 h', ['06:00', '14:00', '22:00']], ['Cada 12 h', ['08:00', '20:00']], ['Cada 24 h', ['08:00']]].map(([t, hs]) => `<button type="button" class="chip" data-hs="${hs.join(',')}">${t}</button>`).join('')}</div></div>
+      <div class="t-chico" style="margin-top:.5rem">O pon arriba la hora de la <b>primera toma</b> y elige cada cuántas horas; las demás se calculan solas.</div>
+      <div class="chips" style="margin-top:.35rem">${[4, 6, 8, 12, 24].map((n) => `<button type="button" class="chip" data-cada="${n}">Cada ${n} h</button>`).join('')}</div></div>
     <div><div class="t-seccion" style="margin:0 0 .3rem">¿Qué días?</div>
       <div class="chips" id="mFrec">${[['diario', 'Todos los días'], ['dias', 'Ciertos días'], ['intervalo', 'Cada varios días']].map(([v, t]) => `<button type="button" class="chip" data-frec="${v}">${t}</button>`).join('')}</div>
       <div id="mDiasCaja" style="margin-top:.5rem"><div class="chips">${ORDEN_SEMANA.map((d) => `<button type="button" class="chip" data-dia="${d}" aria-label="${DIAS_NOMBRE[d]}" style="min-width:2.6rem;justify-content:center">${DIAS_CORTOS[d]}</button>`).join('')}</div>
@@ -1196,7 +1281,7 @@ function formMed(id, perfilInicial) {
     $('#mRec', h).onchange = verMedico; verMedico();
     $('#mHoras', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { m.horarios.splice(+b.dataset.quitar, 1); pintarHoras(); } });
     $('#mAgregar', h).onclick = () => { const v = $('#mHora', h).value; if (v && !m.horarios.includes(v)) { m.horarios.push(v); pintarHoras(); } };
-    $$('[data-hs]', h).forEach((b) => b.onclick = () => { m.horarios = b.dataset.hs.split(','); pintarHoras(); });
+    $$('[data-cada]', h).forEach((b) => b.onclick = () => { m.horarios = horariosCada($('#mHora', h).value || '08:00', +b.dataset.cada); pintarHoras(); });
     $('#mAlarma', h)?.addEventListener('click', () => icsMed({ ...m, id: o.id }));
     $('#mBorrar', h)?.addEventListener('click', async () => {
       await cerrarHoja();
@@ -1748,6 +1833,8 @@ const ACC = {
   verDoc: (el) => verDocumento(el.dataset.id),
   proximas24: () => hojaProximas(),
   vacuna: (el) => formVacuna(el.dataset.id, el.dataset.perfil),
+  receta: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, false); },
+  surtir: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, true); },
   aprobarCel: async (el) => {
     const d = S.dispositivos.find((x) => x.id === el.dataset.id); if (!d) return;
     const max = S.familia?.maxCelulares || 2;
@@ -1769,6 +1856,7 @@ const ACC = {
   emergencia: (el) => { const p = perfil(el.dataset.id); if (p) hojaEmergencia(p); },
   verFotoMed: (el) => verDocumento(el.dataset.id),
   exportarExcel: () => exportarExcel(),
+  retrasoOtros: (el) => { LS.set('retrasoOtros', +el.dataset.id); pintarVista(); },
   tema: (el) => { LS.set('tema', el.dataset.id); aplicarApariencia(); pintarVista(); },
   letra: (el) => { LS.set('letra', +el.dataset.id); aplicarApariencia(); pintarVista(); },
   quitarAdmin: async (el) => {
