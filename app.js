@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -185,10 +185,37 @@ function separarDosis(texto) {
 
 /** Medicamentos activos del familiar que necesitan receta y hay que pedir en esta cita
  *  (los que no tienen médico asignado o los que receta el médico de la cita). */
+// ¿Coinciden dos especialidades? «Oftalmología» = «Oftalmológico»; «Medicina interna» ≠ «Medicina general».
+const palabrasEsp = (t) => sinAcento(t || '').split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+function coincidenEsp(espMed, textoCita) {
+  const e = palabrasEsp(espMed); if (!e.length) return false;
+  const c = palabrasEsp(textoCita);
+  return e.every((w) => c.some((x) => x.startsWith(w.slice(0, 6)) || w.startsWith(x.slice(0, 6))));
+}
+/** ¿Se pide la receta de m en esta cita? Mismo médico, o misma especialidad que la cita. */
+function vaEnCita(m, c) {
+  if (m.medicoId && c.medicoId) return m.medicoId === c.medicoId;
+  const esp = m.recetaEn || medico(m.medicoId)?.especialidad || '';
+  return coincidenEsp(esp, `${c.motivo || ''} ${medico(c.medicoId)?.especialidad || ''}`);
+}
+const sinConsulta = (m) => m.activo !== false && m.necesitaReceta && !m.recetaEn && !m.medicoId;
+function opcionesConsulta(perfilId) {
+  const vistos = new Set();
+  return [...S.citas.filter((c) => c.perfilId === perfilId).map((c) => (c.motivo || '').trim()), ...ESPECIALIDADES, 'Medicina interna']
+    .filter((o) => o && !esEstudio(o) && !vistos.has(o.toLowerCase()) && vistos.add(o.toLowerCase()));
+}
+function tarjetaSinConsulta(filtro) {
+  const l = S.medicamentos.filter((m) => sinConsulta(m) && (!filtro || m.perfilId === filtro)).sort(porNombre);
+  if (!l.length) return '';
+  return `<div class="tarjeta" style="background:var(--pri-claro);border-color:transparent"><b style="color:var(--pri)">💊 ¿En qué consulta se pide cada receta?</b>
+    <div class="t-chico">Así cada cita muestra solo los medicamentos que le tocan.</div>
+    ${l.map((m) => `<div class="fila" style="margin-top:.45rem"><div class="crece"><b>${esc(m.nombre)}</b><div class="t-chico">${esc(nombreDe(m.perfilId))}</div></div>
+      <select class="buscar" style="max-width:48%" data-cambio="recetaEn" data-id="${esc(m.id)}"><option value="">Elegir…</option>${opcionesConsulta(m.perfilId).map((o) => `<option>${esc(o)}</option>`).join('')}</select></div>`).join('')}</div>`;
+}
+
 function medsPorRecetar(c) {
   if (esEstudio(c.motivo, medico(c.medicoId)?.especialidad)) return [];
-  return S.medicamentos.filter((m) => m.perfilId === c.perfilId && m.activo !== false && m.necesitaReceta
-    && (!m.medicoId || !c.medicoId || m.medicoId === c.medicoId)).sort(porNombre);
+  return S.medicamentos.filter((m) => m.perfilId === c.perfilId && m.activo !== false && m.necesitaReceta && vaEnCita(m, c)).sort(porNombre);
 }
 /** Recetas de la cita: las que tocan pedir (programada) más las ya marcadas (aunque la cita ya pasó). */
 function recetasDeCita(c) {
@@ -798,7 +825,7 @@ VISTAS.inicio = () => {
     html: `<div><p class="t-grande">Hola${nombre ? ', ' + esc(nombre) : ''}</p><div class="t-chico">${esc(fmtFecha(ahora))}</div></div>
       ${S.esAdmin && S.dispositivos.some((d) => d.estado !== 'aprobado') ? (() => { const n = S.dispositivos.filter((d) => d.estado !== 'aprobado').length;
         return `<div class="aviso click" data-ir="familia">${I('candado')}<div class="crece"><b>${n === 1 ? '1 celular espera tu aprobación' : `${n} celulares esperan tu aprobación`}</b></div><span>Ver ›</span></div>`; })() : ''}
-      ${tarjetaFaltantes(S.filtro)}
+      ${tarjetaFaltantes(S.filtro)}${tarjetaSinConsulta(S.filtro)}
       ${en24.length ? `<div class="aviso">${I('reloj')}<div><b>${en24.length === 1 ? 'Cita en menos de 24 horas' : `${en24.length} citas en menos de 24 horas`}</b><br>${esc(nombreDe(en24[0].perfilId))} · ${esc(fmtFechaHora(en24[0].fecha))}</div></div>` : ''}
       ${chipsPerfiles(S.filtro)}
       <div class="t-seccion"><span class="crece">Próximas citas</span><button class="btn chico" data-ir="citas">Ver todas</button></div>
@@ -832,7 +859,7 @@ VISTAS.meds = () => {
   return {
     titulo: 'Medicamentos', fab: ['Medicamento', 'med', ''],
     html: `${chipsPerfiles(S.filtro)}
-      ${tarjetaFaltantes(S.filtro)}
+      ${tarjetaFaltantes(S.filtro)}${tarjetaSinConsulta(S.filtro)}
       ${tarjetaCumplimiento('Tomas cumplidas (7 días)' + (S.filtro ? ' · ' + nombreDe(S.filtro).split(' ')[0] : ''), cumplimiento(S.filtro))}
       <label class="check"><input type="checkbox" data-cambio="verInactivos" ${S.verInactivos ? 'checked' : ''}>Mostrar tratamientos terminados</label>
       ${lista.length ? lista.map(tarjetaMed).join('') : '<div class="vacio">Sin medicamentos. Toca «Medicamento» para agregar.</div>'}`
@@ -1194,7 +1221,11 @@ function formMed(id, perfilInicial) {
       <div class="fila" style="margin-top:.5rem"><label class="campo crece">Surtí (<span class="xPz">piezas</span>)<input id="xSurti" inputmode="decimal"></label><button type="button" class="btn" id="xSumar" style="align-self:flex-end">Sumar</button></div>
       <div id="xTxt" style="margin-top:.4rem;font-weight:600"></div></div>
     <label class="check"><input type="checkbox" id="mRec" ${m.necesitaReceta ? 'checked' : ''}>Necesita receta: recordarme pedirla en la cita</label>
-    <label class="campo" id="mMedCaja">¿Qué médico la receta?<select id="mMedico"><option value="">Cualquier médico (en todas sus citas)</option>${[...S.medicos].sort(porNombre).map((x) => `<option value="${esc(x.id)}" ${x.id === m.medicoId ? 'selected' : ''}>${esc(x.nombre)}${x.especialidad ? ` (${esc(x.especialidad)})` : ''}</option>`).join('')}</select></label>
+    <div id="mMedCaja" style="display:flex;flex-direction:column;gap:.5rem">
+    <label class="campo">¿En qué consulta se pide? (especialidad) *<input id="mRecEn" value="${esc(m.recetaEn || '')}" placeholder="Medicina interna"></label>
+    <div class="chips">${opcionesConsulta(m.perfilId).map((o) => `<button type="button" class="chip" data-recen="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+    <label class="campo">¿Qué médico la receta? (opcional)<select id="mMedico"><option value="">— Cualquier médico de esa especialidad —</option>${[...S.medicos].sort(porNombre).map((x) => `<option value="${esc(x.id)}" ${x.id === m.medicoId ? 'selected' : ''}>${esc(x.nombre)}${x.especialidad ? ` (${esc(x.especialidad)})` : ''}</option>`).join('')}</select></label>
+    <div class="t-chico">Si no eliges la consulta, no aparecerá en «Pedir receta de» de ninguna cita.</div></div>
     <label class="check"><input type="checkbox" id="mAct" ${m.activo !== false ? 'checked' : ''}>Tratamiento activo</label>
     ${o && !calendarioAuto() ? `<button type="button" class="btn ancho" id="mAlarma">${I('alarma')}Alarmas en mi calendario (.ics)</button>` : ''}
     <div class="error" id="mErr"></div>
@@ -1279,6 +1310,8 @@ function formMed(id, perfilInicial) {
     pintarExist();
     const verMedico = () => { $('#mMedCaja', h).style.display = $('#mRec', h).checked ? '' : 'none'; };
     $('#mRec', h).onchange = verMedico; verMedico();
+    $$('[data-recen]', h).forEach((b) => b.onclick = () => { $('#mRecEn', h).value = b.dataset.recen; });
+    $('#mMedico', h).addEventListener('change', () => { if (!$('#mRecEn', h).value) $('#mRecEn', h).value = medico($('#mMedico', h).value)?.especialidad || ''; });
     $('#mHoras', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { m.horarios.splice(+b.dataset.quitar, 1); pintarHoras(); } });
     $('#mAgregar', h).onclick = () => { const v = $('#mHora', h).value; if (v && !m.horarios.includes(v)) { m.horarios.push(v); pintarHoras(); } };
     $$('[data-cada]', h).forEach((b) => b.onclick = () => { m.horarios = horariosCada($('#mHora', h).value || '08:00', +b.dataset.cada); pintarHoras(); });
@@ -1293,7 +1326,8 @@ function formMed(id, perfilInicial) {
         inicio: deInputs($('#mIni', h).value), fin: deInputs($('#mFin', h).value), indicaciones: $('#mInd', h).value.trim(), activo: $('#mAct', h).checked,
         fotoId, existencia: exist.existencia, existenciaFecha: exist.existencia > 0 ? exist.existenciaFecha : 0, avisoDias: parseInt($('#xAviso', h).value, 10) || 7,
         frecuencia: m.frecuencia, dias: m.frecuencia === 'dias' ? m.dias : [], cadaDias: m.frecuencia === 'intervalo' ? m.cadaDias : 0,
-        necesitaReceta: $('#mRec', h).checked, medicoId: $('#mRec', h).checked ? $('#mMedico', h).value : '' };
+        necesitaReceta: $('#mRec', h).checked, medicoId: $('#mRec', h).checked ? $('#mMedico', h).value : '',
+        recetaEn: $('#mRec', h).checked ? $('#mRecEn', h).value.trim() : '' };
       if (m.frecuencia === 'dias' && !m.dias.length) { $('#mErr', h).textContent = 'Elige al menos un día de la semana.'; return; }
       if (m.frecuencia === 'intervalo' && !datos.inicio) { $('#mErr', h).textContent = 'Pon la fecha de inicio para contar los días.'; return; }
       if (!datos.perfilId) { $('#mErr', h).textContent = 'Elige el familiar.'; return; }
@@ -1945,6 +1979,9 @@ document.addEventListener('change', (e) => {
     const c = S.citas.find((x) => x.id === el.dataset.id); if (!c) return;
     const lista = (c.checklist || []).map((x, i) => i === +el.dataset.i ? { ...x, hecho: el.checked } : x);
     guardarReg('citas', c.id, { ...c, checklist: lista });
+  } else if (t === 'recetaEn') {
+    const m = S.medicamentos.find((x) => x.id === el.dataset.id);
+    if (m && el.value) { guardarReg('medicamentos', m.id, { ...m, recetaEn: el.value }); aviso(`${m.nombre}: se pide en ${el.value}`); }
   } else if (t === 'aprobarCelulares') {
     D.configurarCelulares(S.fid, el.checked, S.familia?.maxCelulares || 2).catch((e) => aviso(traducirError(e)));
   } else if (t === 'verInactivos') {
