@@ -49,7 +49,8 @@ export function crearDatos(config) {
   const fallo = (e) => console.warn('No se guardó (se reintentará al tener internet):', e);
 
   async function codigoLibre() {
-    const gen = () => Array.from({ length: 6 }, () => LETRAS[Math.floor(Math.random() * LETRAS.length)]).join('');
+    // 8 caracteres con generador seguro: imposible de adivinar probando códigos
+    const gen = () => Array.from(crypto.getRandomValues(new Uint32Array(8)), (n) => LETRAS[n % LETRAS.length]).join('');
     let c = gen();
     for (let i = 0; i < 5; i++) {
       if (!(await getDoc(doc(db, 'codigos', c))).exists()) break;

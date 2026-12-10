@@ -1,5 +1,5 @@
 /* Salud Familiar — © Bonmen Systems. Todos los derechos reservados. */
-const CACHE = 'salud-familiar-v11';
+const CACHE = 'salud-familiar-v12';
 const BASE = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

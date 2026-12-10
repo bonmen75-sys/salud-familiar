@@ -21,7 +21,8 @@ service cloud.firestore {
     function perfil(fid, pid) { return get(/databases/$(database)/documents/familias/$(fid)/perfiles/$(pid)).data; }
     // El registro pertenece a un perfil del familiar y lleva exactamente las cuentas de ese perfil
     function registroValido(fid, d) {
-      return suyo(d) && suyo(perfil(fid, d.perfilId));
+      return suyo(d) && suyo(perfil(fid, d.perfilId))
+        && d.cuentas.hasOnly(perfil(fid, d.perfilId).get('cuentas', []));
     }
     // Agregarse uno mismo (y nada más) a una lista
     function soloMeAgrego(antes, despues) {
@@ -52,7 +53,7 @@ service cloud.firestore {
 
     // Códigos personales (tipo "perfil"): ligan la cuenta a un familiar. Ya no se crean códigos de administrador.
     match /codigos/{codigo} {
-      allow get: if autenticado();
+      allow get: if autenticado() && codigo.size() >= 6 && codigo.size() <= 8;
       allow list: if false;
       allow create: if autenticado()
         && request.resource.data.keys().hasOnly(['familiaId', 'perfilId', 'tipo'])

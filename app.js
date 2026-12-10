@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.5.3';
+const VERSION = '1.5.4';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -719,7 +719,7 @@ function pintarFamiliaInicial() {
     <form class="tarjeta" id="funir" style="display:flex;flex-direction:column;gap:.7rem">
       <div class="t-titulo">Unirme con un código</div>
       <div class="t-chico">Escribe el código que te mandó el administrador del grupo.</div>
-      <label class="campo">Código de 6 caracteres<input id="fcod" maxlength="6" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.2em" required></label>
+      <label class="campo">Código personal<input id="fcod" maxlength="8" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.2em" required></label>
       <button class="btn pri">Unirme</button></form>
     <div class="error" id="ferr"></div>
     <button class="btn" id="fsalir">Cerrar sesión</button>${PIE}</div>`);
@@ -729,7 +729,7 @@ function pintarFamiliaInicial() {
     catch (e) { $('#ferr').textContent = traducirError(e); $$('.acceso button').forEach((b) => b.disabled = false); }
   };
   $('#fcrear').onsubmit = (e) => { e.preventDefault(); const n = $('#fnom').value.trim(); if (n) ejecutar(() => D.crearFamilia(S.usuario.uid, S.usuario.email, n, S.usuario.nombre || nombreRegistro || S.usuario.email)); };
-  $('#funir').onsubmit = (e) => { e.preventDefault(); const c = $('#fcod').value.trim(); if (c.length === 6) ejecutar(() => D.unirse(S.usuario.uid, S.usuario.email, S.usuario.nombre || nombreRegistro || '', c)); else $('#ferr').textContent = 'El código tiene 6 caracteres.'; };
+  $('#funir').onsubmit = (e) => { e.preventDefault(); const c = $('#fcod').value.trim(); if (c.length >= 6 && c.length <= 8) ejecutar(() => D.unirse(S.usuario.uid, S.usuario.email, S.usuario.nombre || nombreRegistro || '', c)); else $('#ferr').textContent = 'El código tiene 8 caracteres (los anteriores, 6).'; };
   $('#fsalir').onclick = () => D.salir();
 }
 
@@ -742,6 +742,16 @@ const chipsPerfiles = (sel, acc = 'filtro') => `<div class="chips">
 
 const opcionesPerfiles = (sel) => [...S.perfiles].sort(porNombre).map((p) => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</option>`).join('');
 const opcionesMedicos = (sel) => `<option value="">— Sin médico —</option>` + [...S.medicos].sort(porNombre).map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.nombre)}${m.especialidad ? ` (${esc(m.especialidad)})` : ''}</option>`).join('');
+
+/** ¿Irá a la cita? Vale solo para la fecha en que se respondió (si la cambian, se vuelve a preguntar). */
+const asistenciaDe = (c) => (c.asistenciaCita === c.fecha ? c.asistencia || '' : '');
+function filaAsistencia(c, editable) {
+  const a = asistenciaDe(c);
+  if (!editable) return a === 'confirmada' ? '<div><span class="eti verde">✅ Asistencia confirmada</span></div>'
+    : a === 'no' ? '<div><span class="eti rojo">❌ No podrá ir</span></div>' : '';
+  const b = (v, t, cls) => `<button class="eti ${a === v ? cls : 'azul'}" style="border:0;cursor:pointer;${a && a !== v ? 'opacity:.55' : ''}" data-acc="asistencia" data-id="${esc(c.id)}" data-v="${v}">${t}</button>`;
+  return `<div class="fila" style="gap:.4rem;margin-top:.2rem">${b('confirmada', '✅ Irá', 'verde')}${b('no', '❌ No podrá ir', 'rojo')}${a ? '' : '<span class="t-chico">¿Irá a la cita?</span>'}</div>`;
+}
 
 function tarjetaCita(c, completa = true) {
   const m = medico(c.medicoId);
@@ -758,6 +768,7 @@ function tarjetaCita(c, completa = true) {
     </div>
     <div style="margin-top:.5rem;display:flex;flex-direction:column;gap:.2rem">
       <div>${I('evento')} ${esc(fmtFechaHora(c.fecha))}</div>
+      ${prog ? filaAsistencia(c, completa) : ''}
       ${m ? `<div class="t-chico">${I('hospital')} ${esc(m.nombre)}${m.especialidad ? ' · ' + esc(m.especialidad) : ''}</div>` : ''}
       ${c.lugar ? `<a href="${esc(urlMapa(c.lugar))}" target="_blank" rel="noopener" class="t-chico">${I('lugar')} ${esc(c.lugar)}</a>` : ''}
     </div>
@@ -1872,6 +1883,12 @@ const ACC = {
   verDoc: (el) => verDocumento(el.dataset.id),
   proximas24: () => hojaProximas(),
   vacuna: (el) => formVacuna(el.dataset.id, el.dataset.perfil),
+  asistencia: (el) => {
+    const c = S.citas.find((x) => x.id === el.dataset.id);
+    if (!c) return;
+    const v = asistenciaDe(c) === el.dataset.v ? '' : el.dataset.v;
+    guardarReg('citas', c.id, { ...c, asistencia: v, asistenciaCita: v ? c.fecha : 0, asistenciaFecha: Date.now(), asistenciaPor: v ? 'Web' : '' });
+  },
   receta: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, false); },
   surtir: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, true); },
   aprobarCel: async (el) => {
