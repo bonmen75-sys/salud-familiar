@@ -78,6 +78,12 @@ service cloud.firestore {
         && request.resource.data.duenos == resource.data.duenos;
     }
 
+    // Datos públicos del sistema (clave de Google Maps, limitada en Google Cloud): todos leen, solo los dueños cambian
+    match /sistema/publico {
+      allow read: if autenticado();
+      allow write: if autenticado() && correoVerificado() && miCorreo() in autorizados().duenos;
+    }
+
     match /familias/{fid} {
       allow create: if autenticado() && puedeCrearFamilia()
         && request.resource.data.creador == yo()

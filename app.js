@@ -4,10 +4,78 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.5.8';
+const VERSION = '1.6.0';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
+// Para sugerir al escribir (más completa que los botones rápidos)
+const ESPECIALIDADES_TODAS = [...ESPECIALIDADES, 'Medicina interna', 'Medicina familiar', 'Traumatología y ortopedia', 'Endocrinología',
+  'Gastroenterología', 'Neurología', 'Dermatología', 'Urología', 'Reumatología', 'Psiquiatría', 'Psicología', 'Otorrinolaringología',
+  'Neumología', 'Nefrología', 'Oncología', 'Hematología', 'Geriatría', 'Rehabilitación', 'Fisioterapia', 'Cirugía general', 'Angiología',
+  'Alergología', 'Infectología', 'Ortodoncia', 'Optometría', 'Ultrasonido', 'Rayos X', 'Tomografía', 'Resonancia magnética', 'Mastografía',
+  'Electrocardiograma', 'Química sanguínea', 'Biometría hemática', 'Examen general de orina', 'Hemoglobina glucosilada', 'Perfil de lípidos'];
+// Medicamentos comunes en México para sugerir al escribir
+const MEDICAMENTOS_COMUNES = ['Paracetamol', 'Ibuprofeno', 'Naproxeno', 'Diclofenaco', 'Ketorolaco', 'Metamizol', 'Tramadol',
+  'Metformina', 'Glibenclamida', 'Sitagliptina', 'Linagliptina', 'Dapagliflozina', 'Empagliflozina', 'Insulina glargina', 'Insulina NPH',
+  'Losartán', 'Enalapril', 'Captopril', 'Amlodipino', 'Nifedipino', 'Telmisartán', 'Valsartán', 'Metoprolol', 'Propranolol',
+  'Hidroclorotiazida', 'Clortalidona', 'Furosemida', 'Espironolactona', 'Atorvastatina', 'Rosuvastatina', 'Pravastatina', 'Bezafibrato', 'Ezetimiba',
+  'Ácido acetilsalicílico', 'Clopidogrel', 'Warfarina', 'Rivaroxabán', 'Apixabán', 'Omeprazol', 'Pantoprazol', 'Esomeprazol', 'Ranitidina',
+  'Butilhioscina', 'Metoclopramida', 'Loperamida', 'Senósidos', 'Lactulosa', 'Levotiroxina', 'Tiamazol', 'Prednisona', 'Dexametasona', 'Hidrocortisona',
+  'Amoxicilina', 'Amoxicilina con ácido clavulánico', 'Azitromicina', 'Claritromicina', 'Ciprofloxacino', 'Levofloxacino', 'Cefalexina', 'Ceftriaxona',
+  'Nitrofurantoína', 'Trimetoprima con sulfametoxazol', 'Metronidazol', 'Fluconazol', 'Aciclovir', 'Loratadina', 'Cetirizina', 'Desloratadina',
+  'Clorfenamina', 'Salbutamol', 'Budesonida', 'Montelukast', 'Ambroxol', 'Sertralina', 'Fluoxetina', 'Escitalopram', 'Paroxetina', 'Clonazepam',
+  'Alprazolam', 'Diazepam', 'Quetiapina', 'Gabapentina', 'Pregabalina', 'Carbamazepina', 'Ácido valproico', 'Levetiracetam', 'Alopurinol',
+  'Colchicina', 'Tamsulosina', 'Finasterida', 'Sildenafil', 'Calcio con vitamina D', 'Vitamina D', 'Complejo B', 'Ácido fólico', 'Sulfato ferroso',
+  'Vitamina B12', 'Magnesio', 'Glucosamina', 'Condroitina', 'Hialoflex', 'Silimarina', 'Ácido ursodesoxicólico', 'Pioglitazona'];
+/** Lugares de Google Maps que coinciden con lo escrito (México, en español). Vacío si no hay clave o falla. */
+const MAX_BUSQUEDAS_DIA = 150; // por equipo, además del tope en Google Cloud
+async function buscarLugares(texto, sesion) {
+  const clave = await D.claveMaps();
+  if (!clave || texto.trim().length < 3) return [];
+  const hoy = new Date().toISOString().slice(0, 10);
+  const uso = LS.get('mapsUso', {});
+  const n = uso.dia === hoy ? uso.n : 0;
+  if (n >= MAX_BUSQUEDAS_DIA) return [];
+  LS.set('mapsUso', { dia: hoy, n: n + 1 });
+  try {
+    const r = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': clave, 'X-Goog-FieldMask': 'suggestions.placePrediction.text.text' },
+      body: JSON.stringify({ input: texto.trim(), languageCode: 'es', includedRegionCodes: ['mx'], sessionToken: sesion })
+    });
+    if (!r.ok) { console.warn('Places', r.status, await r.text()); return []; }
+    const j = await r.json();
+    return (j.suggestions || []).map((x) => x.placePrediction?.text?.text).filter(Boolean);
+  } catch (e) { console.warn('Sin sugerencias de lugares', e); return []; }
+}
+/** Conecta un campo de lugar con su <datalist>: a lo propio le suma lugares de Google Maps al dejar de teclear. */
+function conectarLugar(input, listaId, propios) {
+  if (!input) return;
+  const sesion = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+  let espera = null, ultimo = '';
+  input.addEventListener('input', () => {
+    clearTimeout(espera);
+    const t = input.value.trim();
+    if (t.length < 3 || t === ultimo) return;
+    espera = setTimeout(async () => {
+      ultimo = t;
+      const deMaps = await buscarLugares(t, sesion);
+      const dl = document.getElementById(listaId);
+      if (dl && input.value.trim() === t) dl.outerHTML = listaSugerencias(listaId, [...deMaps, ...propios]);
+    }, 450);
+  });
+}
+
+/** <datalist> sin repetidos (sin importar acentos ni mayúsculas): el navegador sugiere al escribir. */
+function listaSugerencias(id, valores) {
+  const vistos = new Set();
+  const ops = valores.filter((v) => {
+    const k = String(v || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().trim();
+    if (!k || vistos.has(k)) return false;
+    vistos.add(k); return true;
+  });
+  return `<datalist id="${id}">${ops.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`;
+}
 const CHECKLIST_BASE = ['Identificación / seguro médico', 'Estudios anteriores', 'Orden médica'];
 const AVISOS_CITA = [[10080, '1 semana antes'], [1440, '1 día antes'], [180, '3 horas antes'], [60, '1 hora antes'], [30, '30 minutos antes'], [0, 'A la hora de la cita']];
 const TIPOS_DOC = ['Receta', 'Estudio', 'Análisis', 'Otro'];
@@ -553,7 +621,11 @@ async function iniciar() {
     if (S.quitarAut) { S.quitarAut(); S.quitarAut = null; S.autorizados = null; }
     if (!u) { activarFamilia(null); S.cargando = false; pintar(); return; }
     // Solo los dueños (Bonmen Systems) pueden leer la lista de autorizados; a los demás no les llega nada
-    S.quitarAut = D.escucharAutorizados((a) => { S.autorizados = a; if (S.vista === 'ajustes') pintarVista(); });
+    S.quitarAut = D.escucharAutorizados((a) => {
+      S.autorizados = a;
+      if (a) D.claveMaps().then((k) => { S.claveMaps = k; if (S.vista === 'ajustes') pintarVista(); });
+      if (S.vista === 'ajustes') pintarVista();
+    });
     S.cargando = true;
     const local = LS.get('familia_' + u.uid, null);
     if (local) { activarFamilia(local); S.cargando = false; pintar(); }
@@ -768,6 +840,9 @@ function panelAutorizados() {
       ${(a.duenos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><span class="eti azul">Dueño</span></div>`).join('')}
       ${(a.correos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><button class="btn chico" data-acc="quitarAut" data-id="${esc(e)}">Quitar</button></div>`).join('') || '<div class="t-chico">Aún no autorizas a nadie más.</div>'}
       <form id="fAut" class="fila" style="gap:.5rem"><input id="autCorreo" type="email" placeholder="correo@gmail.com" class="crece" style="padding:.5rem;border:1px solid var(--borde);border-radius:10px;background:var(--sup);color:var(--txt)"><button class="btn chico pri">Autorizar</button></form>
+      <div style="font-weight:600;margin-top:.4rem">Clave de Google Maps</div>
+      <div class="t-chico">Para sugerir lugares al escribir la dirección de citas y médicos. Se guarda una sola vez y la usan todos.</div>
+      <form id="fMaps" class="fila" style="gap:.5rem"><input id="mapsClave" value="${esc(S.claveMaps || '')}" placeholder="AIza…" class="crece" style="padding:.5rem;border:1px solid var(--borde);border-radius:10px;background:var(--sup);color:var(--txt)"><button class="btn chico pri">Guardar</button></form>
       <div style="font-weight:600;margin-top:.4rem">Familias que atiende el servidor</div>
       <div class="t-chico">Solo estas reciben WhatsApp, correos y Google Calendar. «Dejar de atender» no borra sus datos.</div>
       ${fams.map(([fid, n]) => `<div class="fila"><span class="crece${bloq[fid] ? ' tachado' : ''}">${esc(n)}${fid === S.fid ? ' <span class="t-chico">(la tuya)</span>' : ''}</span>
@@ -1139,13 +1214,15 @@ function formCita(id, perfilInicial, plantilla) {
   abrirHoja(o ? 'Editar cita' : plantilla ? 'Cita de seguimiento' : 'Nueva cita', `
     <form id="fc" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
       <label class="campo">Familiar *<select id="cPer">${opcionesPerfiles(c.perfilId)}</select></label>
-      <label class="campo">Motivo o especialidad *<input id="cMot" value="${esc(c.motivo)}" placeholder="Medicina general"></label>
+      <label class="campo">Motivo o especialidad *<input id="cMot" value="${esc(c.motivo)}" placeholder="Medicina general" list="slMot" autocapitalize="sentences"></label>
+      ${listaSugerencias('slMot', [...S.citas.map((x) => x.motivo), ...ESPECIALIDADES_TODAS])}
       <div class="chips">${ESPECIALIDADES.map((e) => `<button type="button" class="chip" data-esp="${esc(e)}">${esc(e)}</button>`).join('')}</div>
       <div class="rejilla"><label class="campo">Fecha *<input id="cFec" type="date" value="${aInputFecha(c.fecha)}"></label>
         <label class="campo">Hora *<input id="cHor" type="time" value="${aInputHora(c.fecha)}"></label></div>
       <div class="fila"><label class="campo crece">Médico<select id="cMed">${opcionesMedicos(c.medicoId)}</select></label>
         <button type="button" class="btn" id="cNuevoMed" style="align-self:flex-end" aria-label="Agregar médico">${I('add')}</button></div>
-      <label class="campo">Lugar o dirección<input id="cLug" value="${esc(c.lugar)}" placeholder="Clínica, consultorio o dirección"></label>
+      <label class="campo">Lugar o dirección<input id="cLug" value="${esc(c.lugar)}" placeholder="Clínica, consultorio o dirección" list="slLug" autocapitalize="sentences"></label>
+      ${listaSugerencias('slLug', [...S.citas.map((x) => x.lugar), ...S.medicos.map((x) => x.direccion)])}
       ${o ? `<label class="campo">Estado<select id="cEst">${['Programada', 'Realizada', 'Cancelada'].map((e) => `<option ${e === c.estado ? 'selected' : ''}>${e}</option>`).join('')}</select></label>` : ''}
       <div><div class="t-seccion" style="margin:0 0 .2rem">Avisarme</div>
         ${AVISOS_CITA.map(([m, t]) => `<label class="check"><input type="checkbox" class="cAv" value="${m}" ${(c.avisos || []).includes(m) ? 'checked' : ''}>${t}</label>`).join('')}</div>
@@ -1167,6 +1244,7 @@ function formCita(id, perfilInicial, plantilla) {
     $('#cAgregar', h).onclick = agregar;
     $('#cNuevo', h).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); agregar(); } });
     $$('[data-esp]', h).forEach((b) => b.onclick = () => { $('#cMot', h).value = b.dataset.esp; });
+    conectarLugar($('#cLug', h), 'slLug', [...S.citas.map((x) => x.lugar), ...S.medicos.map((x) => x.direccion)]);
     $('#cMed', h).onchange = () => { const m = medico($('#cMed', h).value); if (m && !$('#cLug', h).value) $('#cLug', h).value = m.direccion || ''; };
     $('#cNuevoMed', h).onclick = () => formMedico('', (nuevo) => {
       $('#cMed', h).insertAdjacentHTML('beforeend', `<option value="${esc(nuevo.id)}">${esc(nuevo.nombre)}</option>`);
@@ -1245,7 +1323,8 @@ function formMed(id, perfilInicial) {
   const dosisVieja = !m.dosisCantidad && !m.dosisForma && !m.dosisValor && m.dosis;
   abrirHoja(o ? 'Medicamento' : 'Nuevo medicamento', `<form id="fm" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
     <label class="campo">Familiar *<select id="mPer">${opcionesPerfiles(m.perfilId)}</select></label>
-    <label class="campo">Medicamento *<input id="mNom" value="${esc(m.nombre)}" placeholder="Paracetamol"></label>
+    <label class="campo">Medicamento *<input id="mNom" value="${esc(m.nombre)}" placeholder="Paracetamol" list="slMed" autocapitalize="sentences"></label>
+    ${listaSugerencias('slMed', [...S.medicamentos.map((x) => x.nombre), ...MEDICAMENTOS_COMUNES])}
     <div id="mDup" class="error" style="font-size:.85rem"></div>
     <div class="fila envolver">${m.fotoId ? `<button type="button" class="btn chico" id="mVerFoto">${I('camara')}Ver foto</button>` : ''}
       <label class="btn chico" style="cursor:pointer">${I('camara')}<span id="mFotoTxt">${m.fotoId ? 'Cambiar foto' : 'Foto de la caja'}</span><input id="mFoto" type="file" accept="image/*" class="oculto"></label></div>
@@ -1315,6 +1394,18 @@ function formMed(id, perfilInicial) {
     $$('[data-grupo]', h).forEach((b) => b.onclick = () => { m.dias = b.dataset.grupo.split(',').map(Number).sort(); pintarFrec(); });
     $('#mCada', h).oninput = () => { const n = parseInt($('#mCada', h).value, 10); m.cadaDias = n >= 2 && n <= 60 ? n : 2; pintarFrec(); };
     pintarFrec();
+    // Al elegir un medicamento que ya tiene otro familiar, se copia su dosis (si aún no llenaste la tuya)
+    $('#mNom', h).addEventListener('change', () => {
+      const k = sinAcento($('#mNom', h).value.trim());
+      const previo = [...S.medicamentos].reverse().find((x) => x.id !== m.id && sinAcento(x.nombre || '') === k);
+      if (!previo || $('#dValor', h).value) return;
+      $('#mNom', h).value = previo.nombre;
+      if (previo.dosisCantidad) $('#dCant', h).value = previo.dosisCantidad;
+      if (previo.dosisForma) $('#dForma', h).value = previo.dosisForma;
+      if (previo.dosisValor) $('#dValor', h).value = previo.dosisValor;
+      if (previo.dosisUnidad) $('#dUni', h).value = previo.dosisUnidad;
+      $('#dValor', h).dispatchEvent(new Event('input'));
+    });
     const leerDosis = () => {
       let v = $('#dValor', h).value.replace(/[^\d.,]/g, '').replace(',', '.');
       if (v !== $('#dValor', h).value) $('#dValor', h).value = v;
@@ -1457,13 +1548,15 @@ function formMedico(id, alGuardar) {
   abrirHoja(o ? 'Médico' : 'Nuevo médico', `<form id="fd" style="display:flex;flex-direction:column;gap:.85rem" novalidate>
     <label class="campo">Nombre *<input id="dNom" value="${esc(m.nombre)}" placeholder="Dra. Sofía Ramírez"></label>
     <label class="campo">Especialidad<input id="dEsp" value="${esc(m.especialidad)}" list="especialidades"></label>
-    <datalist id="especialidades">${ESPECIALIDADES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    <datalist id="especialidades">${ESPECIALIDADES_TODAS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
     <label class="campo">Teléfono<input id="dTel" type="tel" value="${esc(m.telefono)}"></label>
-    <label class="campo">Dirección o clínica<textarea id="dDir">${esc(m.direccion)}</textarea></label>
+    <label class="campo">Dirección o clínica<input id="dDir" value="${esc(m.direccion)}" list="slDir" autocapitalize="sentences" placeholder="Escribe y elige de la lista"></label>
+    ${listaSugerencias('slDir', S.medicos.map((x) => x.direccion))}
     <label class="campo">Correo<input id="dCor" type="email" value="${esc(m.correo)}"></label>
     <label class="campo">Notas (horario, consultorio, costo…)<textarea id="dNot">${esc(m.notas)}</textarea></label>
     <div class="error" id="dErr"></div>
     <div class="fila">${o ? '<button type="button" class="btn peligro crece" id="dBorrar">Borrar</button>' : ''}<button class="btn pri crece">Guardar</button></div></form>`, (h) => {
+    conectarLugar($('#dDir', h), 'slDir', S.medicos.map((x) => x.direccion));
     $('#dBorrar', h)?.addEventListener('click', async () => {
       await cerrarHoja();
       if (await confirmar('¿Borrar médico?', `Se quitará ${o.nombre} del directorio.`)) D.borrar(S.fid, 'medicos', o.id);
@@ -2049,6 +2142,14 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   const [v, p] = el.dataset.ir.split('/');
   ir(v, p && decodeURIComponent(p));
+});
+
+// Guardar la clave de Google Maps (panel de Bonmen Systems)
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'fMaps') return;
+  e.preventDefault();
+  const k = $('#mapsClave').value.trim();
+  D.guardarClaveMaps(k).then(() => aviso(k ? 'Clave guardada' : 'Clave quitada')).catch((er) => aviso(traducirError(er)));
 });
 
 // Autorizar un correo para crear familia (panel de Bonmen Systems)

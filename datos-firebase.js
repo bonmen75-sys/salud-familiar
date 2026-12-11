@@ -106,6 +106,14 @@ export function crearDatos(config) {
     quitarAutorizacion(correo) { return updateDoc(doc(db, 'sistema', 'autorizados'), { correos: arrayRemove(correo) }); },
     bloquearFamilia(fid, bloquear) { return updateDoc(doc(db, 'sistema', 'autorizados'), { [`bloqueadas.${fid}`]: bloquear ? true : deleteField() }); },
 
+    // ---- Google Maps: clave guardada por el dueño (sistema/publico)
+    async claveMaps() {
+      if (this._claveMaps != null) return this._claveMaps;
+      try { const d = await getDoc(doc(db, 'sistema', 'publico')); this._claveMaps = (d.exists() && d.data().mapsKey) || ''; } catch { this._claveMaps = ''; }
+      return this._claveMaps;
+    },
+    guardarClaveMaps(clave) { this._claveMaps = clave.trim(); return setDoc(doc(db, 'sistema', 'publico'), { mapsKey: clave.trim() }, { merge: true }); },
+
     /** Solo con el código personal de un familiar: la cuenta queda ligada a ese perfil y ve solo lo suyo. */
     async unirse(uid, email, nombre, codigoTexto) {
       const codigo = codigoTexto.trim().toUpperCase();

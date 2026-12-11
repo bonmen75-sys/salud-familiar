@@ -101,6 +101,7 @@ export function crearDatosPrueba() {
       grabar();
     },
     escucharAutorizados(cb) { cb(null); return () => {}; },
+    async claveMaps() { return ''; }, async guardarClaveMaps() {},
     async autorizarCorreo() {}, async quitarAutorizacion() {}, async bloquearFamilia() {},
     escuchar(fid, uid, cb) {
       const o = { fid, uid, cb, rol: null }; oyentes.add(o); setTimeout(emitir, 0);
