@@ -4,6 +4,7 @@
 //  - Administrador: solo quien creó el grupo (el creador puede quitar a otros administradores).
 //  - Ya no existe código de administrador: solo se entra con el código personal de un familiar.
 //  - Celulares: si el grupo lo pide, cada equipo nuevo espera la aprobación de un administrador.
+//  - Crear familias: solo cuentas autorizadas por Bonmen Systems (sistema/autorizados).
 //  - Familiar: solo ve y edita los registros de los perfiles a los que está ligada su cuenta
 //    (campo "cuentas" de cada registro). Los médicos son un directorio compartido del grupo.
 rules_version = '2';
@@ -11,6 +12,13 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function autenticado() { return request.auth != null; }
+    // Candado de Bonmen Systems: solo cuentas autorizadas crean familias (lista en sistema/autorizados)
+    function miCorreo() { return request.auth.token.email.lower(); }
+    function correoVerificado() { return request.auth.token.get('email_verified', false) == true; }
+    function autorizados() { return get(/databases/$(database)/documents/sistema/autorizados).data; }
+    function puedeCrearFamilia() {
+      return correoVerificado() && (miCorreo() in autorizados().duenos || miCorreo() in autorizados().correos);
+    }
     function yo() { return request.auth.uid; }
     function familia(fid) { return get(/databases/$(database)/documents/familias/$(fid)).data; }
     function familiaDespues(fid) { return getAfter(/databases/$(database)/documents/familias/$(fid)).data; }
@@ -63,8 +71,15 @@ service cloud.firestore {
       allow update: if false;
     }
 
+    // Lista de autorizados: solo los dueños (Bonmen Systems) la ven y la cambian; nadie cambia a los dueños
+    match /sistema/autorizados {
+      allow read: if autenticado() && correoVerificado() && miCorreo() in resource.data.duenos;
+      allow update: if autenticado() && correoVerificado() && miCorreo() in resource.data.duenos
+        && request.resource.data.duenos == resource.data.duenos;
+    }
+
     match /familias/{fid} {
-      allow create: if autenticado()
+      allow create: if autenticado() && puedeCrearFamilia()
         && request.resource.data.creador == yo()
         && request.resource.data.miembros == [yo()]
         && request.resource.data.admins == [yo()]

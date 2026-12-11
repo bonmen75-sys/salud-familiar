@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.5.4';
+const VERSION = '1.5.8';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -226,31 +226,42 @@ function recetasDeCita(c) {
 }
 const ESTADOS_RECETA = { surtido: ['✅ Surtido', 'verde'], falta: ['⏳ Falta surtir', 'ambar'], no: ['❌ No lo recetaron', 'gris'] };
 /** Recetado y falta surtir (faltante en farmacia), de todas las citas. */
+/** También los marcados directo en el medicamento como «Pendiente de surtir» (sin cita). */
 function faltantesPorSurtir(filtro) {
-  return S.citas.flatMap((c) => Object.entries(c.recetas || {}).filter(([, e]) => e === 'falta')
-    .map(([id]) => ({ c, m: S.medicamentos.find((x) => x.id === id) })).filter((x) => x.m))
-    .filter((x) => !filtro || x.c.perfilId === filtro).sort((a, b) => a.c.fecha - b.c.fecha);
+  const deCitas = S.citas.flatMap((c) => Object.entries(c.recetas || {}).filter(([, e]) => e === 'falta')
+    .map(([id]) => ({ c, m: S.medicamentos.find((x) => x.id === id) })).filter((x) => x.m));
+  const enCitas = new Set(deCitas.map((x) => x.m.id));
+  const sueltos = S.medicamentos.filter((m) => m.activo !== false && m.pendienteSurtir > 0 && !enCitas.has(m.id)).map((m) => ({ c: null, m }));
+  return [...deCitas, ...sueltos].filter((x) => !filtro || x.m.perfilId === filtro)
+    .sort((a, b) => (a.c ? a.c.fecha : a.m.pendienteSurtir) - (b.c ? b.c.fecha : b.m.pendienteSurtir));
 }
 function tarjetaFaltantes(filtro) {
   const l = faltantesPorSurtir(filtro);
   if (!l.length) return '';
   return `<div class="tarjeta" style="background:var(--ambar-claro);border-color:transparent"><b style="color:var(--ambar)">⏳ Recetados que faltan por surtir</b>
     ${l.map(({ c, m }) => `<div class="fila" style="margin-top:.45rem"><div class="crece"><b>${esc(m.nombre)}</b>${m.dosis ? ` · ${esc(m.dosis)}` : ''}
-      <div class="t-chico">${esc(nombreDe(c.perfilId))} · receta del ${esc(fmtFecha(c.fecha))}</div></div>
-      <button class="btn chico" data-acc="surtir" data-id="${esc(c.id)}" data-med="${esc(m.id)}">Ya lo surtí</button></div>`).join('')}</div>`;
+      <div class="t-chico">${esc(nombreDe(m.perfilId))} · ${c ? `receta del ${esc(fmtFecha(c.fecha))}` : `pendiente desde el ${esc(fmtFecha(m.pendienteSurtir))}`}</div></div>
+      <button class="btn chico" data-acc="surtir" data-id="${esc(c ? c.id : '')}" data-med="${esc(m.id)}">Ya lo surtí</button></div>`).join('')}</div>`;
 }
 /** Cambia el estado de una receta; al marcar «surtido» puede sumar las piezas a las existencias. */
 function marcarReceta(c, medId, estado, piezas = 0) {
-  const recetas = { ...(c.recetas || {}) };
-  if (estado == null) delete recetas[medId]; else recetas[medId] = estado;
-  guardarReg('citas', c.id, { ...c, recetas });
   const m = S.medicamentos.find((x) => x.id === medId);
-  if (estado === 'surtido' && piezas > 0 && m) guardarReg('medicamentos', m.id, { ...m, existencia: (existencia(m)?.restante || 0) + piezas, existenciaFecha: Date.now() });
+  if (c) {
+    const recetas = { ...(c.recetas || {}) };
+    if (estado == null) delete recetas[medId]; else recetas[medId] = estado;
+    guardarReg('citas', c.id, { ...c, recetas });
+  }
+  if (!m || estado !== 'surtido') return;
+  // Al surtir también se quita «Pendiente de surtir» del medicamento, y se suman las piezas
+  const cambios = {};
+  if (m.pendienteSurtir > 0) cambios.pendienteSurtir = 0;
+  if (piezas > 0) { cambios.existencia = (existencia(m)?.restante || 0) + piezas; cambios.existenciaFecha = Date.now(); }
+  if (Object.keys(cambios).length) guardarReg('medicamentos', m.id, { ...m, ...cambios });
 }
 function hojaReceta(c, m, soloSurtir) {
   abrirHoja(m.nombre, `${m.dosis ? `<div class="t-chico">${esc(m.dosis)}</div>` : ''}
     ${soloSurtir ? '' : `<button class="btn ancho" data-r="falta">⏳ Recetado, falta surtir</button>
-      <button class="btn ancho" data-r="no">❌ No lo recetaron</button>${(c.recetas || {})[m.id] ? '<button class="btn ancho" data-r="">Quitar marca</button>' : ''}
+      <button class="btn ancho" data-r="no">❌ No lo recetaron</button>${(c?.recetas || {})[m.id] ? '<button class="btn ancho" data-r="">Quitar marca</button>' : ''}
       <div class="t-seccion">O si ya lo surtieron</div>`}
     <label class="campo">¿Cuántas te dieron? (opcional, se suman a lo que le queda)<input id="rPz" inputmode="decimal"></label>
     <button class="btn ok ancho" data-r="surtido">✅ Recetado y surtido</button>`, (h) => {
@@ -539,7 +550,10 @@ async function iniciar() {
   if ('serviceWorker' in navigator && !prueba) navigator.serviceWorker.register('sw.js').catch(() => {});
   D.alCambiarUsuario(async (u) => {
     S.usuario = u;
+    if (S.quitarAut) { S.quitarAut(); S.quitarAut = null; S.autorizados = null; }
     if (!u) { activarFamilia(null); S.cargando = false; pintar(); return; }
+    // Solo los dueños (Bonmen Systems) pueden leer la lista de autorizados; a los demás no les llega nada
+    S.quitarAut = D.escucharAutorizados((a) => { S.autorizados = a; if (S.vista === 'ajustes') pintarVista(); });
     S.cargando = true;
     const local = LS.get('familia_' + u.uid, null);
     if (local) { activarFamilia(local); S.cargando = false; pintar(); }
@@ -742,6 +756,24 @@ const chipsPerfiles = (sel, acc = 'filtro') => `<div class="chips">
 
 const opcionesPerfiles = (sel) => [...S.perfiles].sort(porNombre).map((p) => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.nombre)}${p.parentesco ? ` (${esc(p.parentesco)})` : ''}</option>`).join('');
 const opcionesMedicos = (sel) => `<option value="">— Sin médico —</option>` + [...S.medicos].sort(porNombre).map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.nombre)}${m.especialidad ? ` (${esc(m.especialidad)})` : ''}</option>`).join('');
+
+/** Candado de Bonmen Systems: quién puede crear familias y qué familias atiende el servidor (solo lo ven los dueños). */
+function panelAutorizados() {
+  const a = S.autorizados || {};
+  const fams = Object.entries(a.familias || {}).sort((x, y) => String(x[1]).localeCompare(String(y[1])));
+  const bloq = a.bloqueadas || {};
+  return `<div class="t-seccion">Autorizaciones · Bonmen Systems</div>
+    <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
+      <div class="t-chico">Solo estas cuentas pueden crear su propia familia. Quien no esté aquí solo puede entrar con el código personal que le dé un administrador.</div>
+      ${(a.duenos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><span class="eti azul">Dueño</span></div>`).join('')}
+      ${(a.correos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><button class="btn chico" data-acc="quitarAut" data-id="${esc(e)}">Quitar</button></div>`).join('') || '<div class="t-chico">Aún no autorizas a nadie más.</div>'}
+      <form id="fAut" class="fila" style="gap:.5rem"><input id="autCorreo" type="email" placeholder="correo@gmail.com" class="crece" style="padding:.5rem;border:1px solid var(--borde);border-radius:10px;background:var(--sup);color:var(--txt)"><button class="btn chico pri">Autorizar</button></form>
+      <div style="font-weight:600;margin-top:.4rem">Familias que atiende el servidor</div>
+      <div class="t-chico">Solo estas reciben WhatsApp, correos y Google Calendar. «Dejar de atender» no borra sus datos.</div>
+      ${fams.map(([fid, n]) => `<div class="fila"><span class="crece${bloq[fid] ? ' tachado' : ''}">${esc(n)}${fid === S.fid ? ' <span class="t-chico">(la tuya)</span>' : ''}</span>
+        ${fid === S.fid ? '' : `<button class="btn chico" data-acc="bloquearFam" data-id="${esc(fid)}" data-v="${bloq[fid] ? '' : '1'}">${bloq[fid] ? 'Volver a atender' : 'Dejar de atender'}</button>`}</div>`).join('')}
+    </div>`;
+}
 
 /** ¿Irá a la cita? Vale solo para la fecha en que se respondió (si la cambian, se vuelve a preguntar). */
 const asistenciaDe = (c) => (c.asistenciaCita === c.fecha ? c.asistencia || '' : '');
@@ -1046,10 +1078,17 @@ VISTAS.ajustes = () => {
         <div class="chips">${[[0, 'A la misma hora'], [10, '10 min después'], [15, '15 min después'], [30, '30 min después']].map(([v, t]) => `<button class="chip ${LS.get('retrasoOtros', 15) === v ? 'on' : ''}" data-acc="retrasoOtros" data-id="${v}">${t}</button>`).join('')}</div>
         <div class="t-chico">Para que tus propios medicamentos suenen a tiempo, tu ficha debe estar ligada a tu cuenta (Familia › Cuentas conectadas › Ligar a su ficha).</div>
       </div>
+      ${S.autorizados ? panelAutorizados() : ''}
       <div class="t-seccion">Apariencia</div>
       <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
         <div style="font-weight:600">Tema</div>
-        <div class="chips">${[['auto', 'Automático'], ['claro', 'Claro'], ['oscuro', 'Oscuro']].map(([v, t]) => `<button class="chip ${LS.get('tema', 'auto') === v ? 'on' : ''}" data-acc="tema" data-id="${v}">${t}</button>`).join('')}</div>
+        <div class="chips">${[['auto', 'Automático'], ['horario', 'Por horario'], ['claro', 'Claro'], ['oscuro', 'Oscuro']].map(([v, t]) => `<button class="chip ${LS.get('tema', 'auto') === v ? 'on' : ''}" data-acc="tema" data-id="${v}">${t}</button>`).join('')}</div>
+        ${LS.get('tema', 'auto') === 'auto' ? '<div class="t-chico">Automático sigue el modo oscuro de tu equipo (no la hora).</div>' : ''}
+        ${LS.get('tema', 'auto') === 'horario' ? `<div class="t-chico">Oscuro de ${esc(LS.get('temaDesde', '19:00'))} a ${esc(LS.get('temaHasta', '07:00'))}; claro el resto del día.</div>
+        <div class="fila" style="gap:.6rem;flex-wrap:wrap">
+          <label class="campo" style="margin:0">Oscuro desde<input type="time" data-cambio="temaHora" data-id="temaDesde" value="${esc(LS.get('temaDesde', '19:00'))}"></label>
+          <label class="campo" style="margin:0">Claro desde<input type="time" data-cambio="temaHora" data-id="temaHasta" value="${esc(LS.get('temaHasta', '07:00'))}"></label>
+        </div>` : ''}
         <div style="font-weight:600">Tamaño de letra</div>
         <div class="chips">${[[1, 'Normal'], [1.15, 'Grande'], [1.3, 'Muy grande']].map(([v, t]) => `<button class="chip ${LS.get('letra', 1) === v ? 'on' : ''}" data-acc="letra" data-id="${v}">${t}</button>`).join('')}</div>
       </div>
@@ -1235,7 +1274,12 @@ function formMed(id, perfilInicial) {
       <div class="rejilla" style="grid-template-columns:1fr 1fr"><label class="campo">Le quedan (<span class="xPz">piezas</span>)<input id="xQueda" inputmode="decimal" value="${existencia(m) ? fmtNum(existencia(m).restante) : ''}"></label>
         <label class="campo">Avisar con (días)<input id="xAviso" inputmode="numeric" value="${m.avisoDias > 0 ? m.avisoDias : 7}"></label></div>
       <div class="fila" style="margin-top:.5rem"><label class="campo crece">Surtí (<span class="xPz">piezas</span>)<input id="xSurti" inputmode="decimal"></label><button type="button" class="btn" id="xSumar" style="align-self:flex-end">Sumar</button></div>
-      <div id="xTxt" style="margin-top:.4rem;font-weight:600"></div></div>
+      <div id="xTxt" style="margin-top:.4rem;font-weight:600"></div>
+      <label class="check" style="margin-top:.4rem"><input type="checkbox" id="mPend" ${m.pendienteSurtir > 0 ? 'checked' : ''}><span><b>⏳ Pendiente de surtir</b>
+        <span class="t-chico" style="display:block">${m.pendienteSurtir > 0 ? `Desde el ${esc(fmtFecha(m.pendienteSurtir))}. Se te recuerda cada 3 días hasta que lo surtas.` : 'Márcalo si te lo recetaron y no lo había en la farmacia (aunque no haya cita registrada).'}</span></span></label></div>
+    <div><div class="t-seccion" style="margin:0 0 .3rem">Recordatorio</div>
+      <label class="campo">Recordatorio por<select id="mCanal"><option value="">Como su ficha (${esc((CANALES.find(([v]) => v === (perfil(m.perfilId)?.canalMedicamentos || 'whatsapp')) || CANALES[0])[1])})</option>${CANALES.map(([v, t]) => `<option value="${v}" ${v === m.canal ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <div class="t-chico">Siempre aparece en su Google Calendar. Aquí eliges si además le llega por WhatsApp o correo.</div></div>
     <label class="check"><input type="checkbox" id="mRec" ${m.necesitaReceta ? 'checked' : ''}>Necesita receta: recordarme pedirla en la cita</label>
     <div id="mMedCaja" style="display:flex;flex-direction:column;gap:.5rem">
     <label class="campo">¿En qué consulta se pide? (especialidad) *<input id="mRecEn" value="${esc(m.recetaEn || '')}" placeholder="Medicina interna"></label>
@@ -1342,6 +1386,8 @@ function formMed(id, perfilInicial) {
         inicio: deInputs($('#mIni', h).value), fin: deInputs($('#mFin', h).value), indicaciones: $('#mInd', h).value.trim(), activo: $('#mAct', h).checked,
         fotoId, existencia: exist.existencia, existenciaFecha: exist.existencia > 0 ? exist.existenciaFecha : 0, avisoDias: parseInt($('#xAviso', h).value, 10) || 7,
         frecuencia: m.frecuencia, dias: m.frecuencia === 'dias' ? m.dias : [], cadaDias: m.frecuencia === 'intervalo' ? m.cadaDias : 0,
+        canal: $('#mCanal', h).value,
+        pendienteSurtir: $('#mPend', h).checked ? (m.pendienteSurtir > 0 ? m.pendienteSurtir : Date.now()) : 0,
         necesitaReceta: $('#mRec', h).checked, medicoId: $('#mRec', h).checked ? $('#mMedico', h).value : '',
         recetaEn: $('#mRec', h).checked ? $('#mRecEn', h).value.trim() : '' };
       if (m.frecuencia === 'dias' && !m.dias.length) { $('#mErr', h).textContent = 'Elige al menos un día de la semana.'; return; }
@@ -1362,7 +1408,7 @@ function formMed(id, perfilInicial) {
   });
 }
 
-const CANALES = [['whatsapp', 'WhatsApp'], ['correo', 'Correo'], ['ambos', 'WhatsApp y correo'], ['ninguno', 'Ninguno']];
+const CANALES = [['whatsapp', 'WhatsApp'], ['correo', 'Correo'], ['ambos', 'WhatsApp y correo'], ['ninguno', 'Solo Google Calendar']];
 const opcionesCanal = (sel) => CANALES.map(([v, t]) => `<option value="${v}" ${v === (sel || 'whatsapp') ? 'selected' : ''}>${t}</option>`).join('');
 
 function formPerfil(id) {
@@ -1852,13 +1898,23 @@ function exportarExcel() {
 }
 
 // ---- Apariencia (tema y tamaño de letra de este equipo)
+/** Tema «Por horario»: ¿la hora actual cae en el horario oscuro? (puede cruzar la medianoche) */
+function esDeNoche() {
+  const min = (h) => { const [a, b] = String(h).split(':').map(Number); return (a || 0) * 60 + (b || 0); };
+  const d = new Date(), ahora = d.getHours() * 60 + d.getMinutes();
+  const a = min(LS.get('temaDesde', '19:00')), b = min(LS.get('temaHasta', '07:00'));
+  return a <= b ? ahora >= a && ahora < b : ahora >= a || ahora < b;
+}
 function aplicarApariencia() {
-  const tema = LS.get('tema', 'auto'), letra = LS.get('letra', 1);
+  let tema = LS.get('tema', 'auto');
+  const letra = LS.get('letra', 1);
+  if (tema === 'horario') tema = esDeNoche() ? 'oscuro' : 'claro';
   if (tema === 'auto') delete document.documentElement.dataset.tema; else document.documentElement.dataset.tema = tema;
   document.documentElement.style.fontSize = (16 * letra) + 'px';
 }
 
 aplicarApariencia();
+setInterval(aplicarApariencia, 60000); // «Por horario» cambia solo
 
 // ======================================================================= Eventos
 
@@ -1883,6 +1939,12 @@ const ACC = {
   verDoc: (el) => verDocumento(el.dataset.id),
   proximas24: () => hojaProximas(),
   vacuna: (el) => formVacuna(el.dataset.id, el.dataset.perfil),
+  quitarAut: async (el) => {
+    if (await confirmar('Quitar autorización', `${el.dataset.id} ya no podrá crear familias. Si ya creó una, se sigue atendiendo hasta que pulses «Dejar de atender».`, 'Quitar')) {
+      D.quitarAutorizacion(el.dataset.id).catch((e) => aviso(traducirError(e)));
+    }
+  },
+  bloquearFam: (el) => D.bloquearFamilia(el.dataset.id, !!el.dataset.v).then(() => aviso(el.dataset.v ? 'Ya no se atiende esa familia' : 'Se vuelve a atender')).catch((e) => aviso(traducirError(e))),
   asistencia: (el) => {
     const c = S.citas.find((x) => x.id === el.dataset.id);
     if (!c) return;
@@ -1890,7 +1952,7 @@ const ACC = {
     guardarReg('citas', c.id, { ...c, asistencia: v, asistenciaCita: v ? c.fecha : 0, asistenciaFecha: Date.now(), asistenciaPor: v ? 'Web' : '' });
   },
   receta: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, false); },
-  surtir: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id), m = S.medicamentos.find((x) => x.id === el.dataset.med); if (c && m) hojaReceta(c, m, true); },
+  surtir: (el) => { const c = S.citas.find((x) => x.id === el.dataset.id) || null, m = S.medicamentos.find((x) => x.id === el.dataset.med); if (m) hojaReceta(c, m, true); },
   aprobarCel: async (el) => {
     const d = S.dispositivos.find((x) => x.id === el.dataset.id); if (!d) return;
     const max = S.familia?.maxCelulares || 2;
@@ -1989,6 +2051,15 @@ document.addEventListener('click', (e) => {
   ir(v, p && decodeURIComponent(p));
 });
 
+// Autorizar un correo para crear familia (panel de Bonmen Systems)
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'fAut') return;
+  e.preventDefault();
+  const c = $('#autCorreo').value.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c)) { aviso('Escribe un correo válido'); return; }
+  D.autorizarCorreo(c).then(() => aviso(`${c} ya puede crear su familia`)).catch((er) => aviso(traducirError(er)));
+});
+
 document.addEventListener('change', (e) => {
   const el = e.target.closest('[data-cambio]'); if (!el) return;
   const t = el.dataset.cambio;
@@ -2006,6 +2077,8 @@ document.addEventListener('change', (e) => {
     if (m && el.value) { guardarReg('medicamentos', m.id, { ...m, recetaEn: el.value }); aviso(`${m.nombre}: se pide en ${el.value}`); }
   } else if (t === 'aprobarCelulares') {
     D.configurarCelulares(S.fid, el.checked, S.familia?.maxCelulares || 2).catch((e) => aviso(traducirError(e)));
+  } else if (t === 'temaHora') {
+    if (el.value) { LS.set(el.dataset.id, el.value); aplicarApariencia(); pintarVista(); }
   } else if (t === 'verInactivos') {
     S.verInactivos = el.checked; pintarVista();
   } else if (t === 'perfilAviso') {

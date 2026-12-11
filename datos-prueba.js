@@ -100,6 +100,8 @@ export function crearDatosPrueba() {
       if (p.cuentasInfo) delete p.cuentasInfo[uid];
       grabar();
     },
+    escucharAutorizados(cb) { cb(null); return () => {}; },
+    async autorizarCorreo() {}, async quitarAutorizacion() {}, async bloquearFamilia() {},
     escuchar(fid, uid, cb) {
       const o = { fid, uid, cb, rol: null }; oyentes.add(o); setTimeout(emitir, 0);
       setTimeout(() => { cb('celular', 'aprobado'); cb('dispositivos', []); }, 0);

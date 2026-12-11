@@ -35,6 +35,8 @@ function nombreCelular() {
 
 const COLECCIONES_PERSONALES = ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos'];
 
+const SIN_AUTORIZACION = 'Tu cuenta no está autorizada para crear una familia. Entra con el código personal que te dio tu familiar, o pide autorización a Bonmen Systems (81 1682 5530). Si te autorizaron, entra con tu cuenta de Google.';
+
 export function crearDatos(config) {
   const app = initializeApp(config);
   const auth = getAuth(app);
@@ -86,12 +88,23 @@ export function crearDatos(config) {
         miembrosInfo: { [uid]: { nombre: nombrePerfil || '', email: email || '' } }
       });
       b.set(doc(db, 'usuarios', uid), { familiaId: ref.id }, { merge: true });
-      await b.commit();
+      try { await b.commit(); } catch (e) {
+        if (/permission/i.test(String(e?.code || e?.message))) throw new Error(SIN_AUTORIZACION);
+        throw e;
+      }
       setDoc(doc(col(ref.id, 'perfiles')), {
         nombre: nombrePerfil, parentesco: 'Yo', color: '#0B5FA5', cuentas: [uid], cuentasInfo: { [uid]: email || '' }
       }).catch(fallo);
       return ref.id;
     },
+
+    // ---- Candado de Bonmen Systems: quién puede crear familias (solo los dueños ven esta lista)
+    escucharAutorizados(cb) {
+      return onSnapshot(doc(db, 'sistema', 'autorizados'), (s) => cb(s.exists() ? s.data() : null), () => cb(null));
+    },
+    autorizarCorreo(correo) { return updateDoc(doc(db, 'sistema', 'autorizados'), { correos: arrayUnion(correo.trim().toLowerCase()) }); },
+    quitarAutorizacion(correo) { return updateDoc(doc(db, 'sistema', 'autorizados'), { correos: arrayRemove(correo) }); },
+    bloquearFamilia(fid, bloquear) { return updateDoc(doc(db, 'sistema', 'autorizados'), { [`bloqueadas.${fid}`]: bloquear ? true : deleteField() }); },
 
     /** Solo con el código personal de un familiar: la cuenta queda ligada a ese perfil y ve solo lo suyo. */
     async unirse(uid, email, nombre, codigoTexto) {
