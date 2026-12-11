@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.1';
+const VERSION = '1.6.2';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -501,8 +501,29 @@ async function notificar(titulo, cuerpo, etiqueta) {
   } catch { return false; }
 }
 
+/** Si alguien ya marcó todas las tomas de un aviso (aquí, en la app o por WhatsApp), el aviso se quita solo. */
+async function quitarAvisosTomados() {
+  const abiertos = LS.get('avisosMeds', {});
+  const claves = Object.keys(abiertos);
+  if (!claves.length) return;
+  const tomadas = new Set(S.tomas.map((t) => idToma(t.medId, t.dia, t.hora)));
+  let reg = null;
+  try { reg = await navigator.serviceWorker?.getRegistration(); } catch { /* sin service worker */ }
+  let cambio = false;
+  for (const k of claves) {
+    const a = abiertos[k];
+    const viejo = Date.now() - (a.t || 0) > 24 * 3600e3;
+    if (viejo || (a.tomas || []).every((id) => tomadas.has(id))) {
+      if (reg && !viejo) { try { (await reg.getNotifications({ tag: k })).forEach((n) => n.close()); } catch { /* nada */ } }
+      delete abiertos[k]; cambio = true;
+    }
+  }
+  if (cambio) LS.set('avisosMeds', abiertos);
+}
+
 function revisarAvisos() {
   if (!S.fid) return;
+  quitarAvisosTomados();
   const ahora = Date.now(), ventana = 3 * 6e4;
   const filtro = LS.get('perfilesAvisos', []);
   const aplica = (pid) => !filtro.length || filtro.includes(pid);
@@ -545,6 +566,10 @@ function revisarAvisos() {
       const n = g.meds.length, quien = nombreDe(g.perfilId);
       const titulo = ajeno && r ? `⚠️ ${quien} no ha marcado ${n === 1 ? 'su medicamento' : n + ' medicamentos'} de las ${g.h}` : `💊 ${quien} · ${g.h} h${n > 1 ? ` · ${n} medicamentos` : ''}`;
       notificar(titulo, g.meds.sort(porNombre).map((m) => (n > 1 ? '• ' : '') + [m.nombre, m.dosis, m.indicaciones].filter(Boolean).join(' · ')).join('\n'), k);
+      // Se recuerda qué tomas lleva el aviso, para quitarlo solo si alguien las marca
+      const abiertos = LS.get('avisosMeds', {});
+      abiertos[k] = { tomas: g.meds.map((m) => idToma(m.id, dia, g.h)), t: ahora };
+      LS.set('avisosMeds', abiertos);
     }
   }
   if (nuevos.length) LS.set('avisados', [...hechos, ...nuevos].slice(-400));
