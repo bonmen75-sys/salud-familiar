@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -27,31 +27,30 @@ const MEDICAMENTOS_COMUNES = ['Paracetamol', 'Ibuprofeno', 'Naproxeno', 'Diclofe
   'Alprazolam', 'Diazepam', 'Quetiapina', 'Gabapentina', 'Pregabalina', 'Carbamazepina', 'Ácido valproico', 'Levetiracetam', 'Alopurinol',
   'Colchicina', 'Tamsulosina', 'Finasterida', 'Sildenafil', 'Calcio con vitamina D', 'Vitamina D', 'Complejo B', 'Ácido fólico', 'Sulfato ferroso',
   'Vitamina B12', 'Magnesio', 'Glucosamina', 'Condroitina', 'Hialoflex', 'Silimarina', 'Ácido ursodesoxicólico', 'Pioglitazona'];
-/** Lugares de Google Maps que coinciden con lo escrito (México, en español). Vacío si no hay clave o falla. */
-const MAX_BUSQUEDAS_DIA = 150; // por equipo, además del tope en Google Cloud
-async function buscarLugares(texto, sesion) {
-  const clave = await D.claveMaps();
-  if (!clave || texto.trim().length < 3) return [];
+/** Lugares de OpenStreetMap (servicio Photon, gratis y sin clave) en México que coinciden con lo escrito. */
+const MAX_BUSQUEDAS_DIA = 150; // por equipo, para usar el servicio con respeto
+function textoLugar(p) {
+  const calle = [p.street, p.housenumber].filter(Boolean).join(' ');
+  return [...new Set([p.name, calle, p.district || p.locality, p.city, p.state].filter(Boolean))].join(', ');
+}
+async function buscarLugares(texto) {
+  const q = texto.trim();
+  if (q.length < 3) return [];
   const hoy = new Date().toISOString().slice(0, 10);
-  const uso = LS.get('mapsUso', {});
+  const uso = LS.get('lugaresUso', {});
   const n = uso.dia === hoy ? uso.n : 0;
   if (n >= MAX_BUSQUEDAS_DIA) return [];
-  LS.set('mapsUso', { dia: hoy, n: n + 1 });
+  LS.set('lugaresUso', { dia: hoy, n: n + 1 });
   try {
-    const r = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': clave, 'X-Goog-FieldMask': 'suggestions.placePrediction.text.text' },
-      body: JSON.stringify({ input: texto.trim(), languageCode: 'es', includedRegionCodes: ['mx'], sessionToken: sesion })
-    });
-    if (!r.ok) { console.warn('Places', r.status, await r.text()); return []; }
+    const r = await fetch('https://photon.komoot.io/api/?limit=6&lat=25.67&lon=-100.31&bbox=-118.6,14.4,-86.5,32.8&q=' + encodeURIComponent(q));
+    if (!r.ok) return [];
     const j = await r.json();
-    return (j.suggestions || []).map((x) => x.placePrediction?.text?.text).filter(Boolean);
+    return [...new Set((j.features || []).map((f) => textoLugar(f.properties || {})).filter(Boolean))];
   } catch (e) { console.warn('Sin sugerencias de lugares', e); return []; }
 }
-/** Conecta un campo de lugar con su <datalist>: a lo propio le suma lugares de Google Maps al dejar de teclear. */
+/** Conecta un campo de lugar con su <datalist>: a lo propio le suma lugares de OpenStreetMap al dejar de teclear. */
 function conectarLugar(input, listaId, propios) {
   if (!input) return;
-  const sesion = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
   let espera = null, ultimo = '';
   input.addEventListener('input', () => {
     clearTimeout(espera);
@@ -59,7 +58,7 @@ function conectarLugar(input, listaId, propios) {
     if (t.length < 3 || t === ultimo) return;
     espera = setTimeout(async () => {
       ultimo = t;
-      const deMaps = await buscarLugares(t, sesion);
+      const deMaps = await buscarLugares(t);
       const dl = document.getElementById(listaId);
       if (dl && input.value.trim() === t) dl.outerHTML = listaSugerencias(listaId, [...deMaps, ...propios]);
     }, 450);
@@ -623,7 +622,6 @@ async function iniciar() {
     // Solo los dueños (Bonmen Systems) pueden leer la lista de autorizados; a los demás no les llega nada
     S.quitarAut = D.escucharAutorizados((a) => {
       S.autorizados = a;
-      if (a) D.claveMaps().then((k) => { S.claveMaps = k; if (S.vista === 'ajustes') pintarVista(); });
       if (S.vista === 'ajustes') pintarVista();
     });
     S.cargando = true;
@@ -840,9 +838,6 @@ function panelAutorizados() {
       ${(a.duenos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><span class="eti azul">Dueño</span></div>`).join('')}
       ${(a.correos || []).map((e) => `<div class="fila"><span class="crece">${esc(e)}</span><button class="btn chico" data-acc="quitarAut" data-id="${esc(e)}">Quitar</button></div>`).join('') || '<div class="t-chico">Aún no autorizas a nadie más.</div>'}
       <form id="fAut" class="fila" style="gap:.5rem"><input id="autCorreo" type="email" placeholder="correo@gmail.com" class="crece" style="padding:.5rem;border:1px solid var(--borde);border-radius:10px;background:var(--sup);color:var(--txt)"><button class="btn chico pri">Autorizar</button></form>
-      <div style="font-weight:600;margin-top:.4rem">Clave de Google Maps</div>
-      <div class="t-chico">Para sugerir lugares al escribir la dirección de citas y médicos. Se guarda una sola vez y la usan todos.</div>
-      <form id="fMaps" class="fila" style="gap:.5rem"><input id="mapsClave" value="${esc(S.claveMaps || '')}" placeholder="AIza…" class="crece" style="padding:.5rem;border:1px solid var(--borde);border-radius:10px;background:var(--sup);color:var(--txt)"><button class="btn chico pri">Guardar</button></form>
       <div style="font-weight:600;margin-top:.4rem">Familias que atiende el servidor</div>
       <div class="t-chico">Solo estas reciben WhatsApp, correos y Google Calendar. «Dejar de atender» no borra sus datos.</div>
       ${fams.map(([fid, n]) => `<div class="fila"><span class="crece${bloq[fid] ? ' tachado' : ''}">${esc(n)}${fid === S.fid ? ' <span class="t-chico">(la tuya)</span>' : ''}</span>
@@ -2142,14 +2137,6 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   const [v, p] = el.dataset.ir.split('/');
   ir(v, p && decodeURIComponent(p));
-});
-
-// Guardar la clave de Google Maps (panel de Bonmen Systems)
-document.addEventListener('submit', (e) => {
-  if (e.target.id !== 'fMaps') return;
-  e.preventDefault();
-  const k = $('#mapsClave').value.trim();
-  D.guardarClaveMaps(k).then(() => aviso(k ? 'Clave guardada' : 'Clave quitada')).catch((er) => aviso(traducirError(er)));
 });
 
 // Autorizar un correo para crear familia (panel de Bonmen Systems)
