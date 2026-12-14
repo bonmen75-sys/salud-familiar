@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.5';
+const VERSION = '1.6.6';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -270,10 +270,14 @@ function coincidenEsp(espMed, textoCita) {
   return e.every((w) => c.some((x) => x.startsWith(w.slice(0, 6)) || w.startsWith(x.slice(0, 6))));
 }
 /** ¿Se pide la receta de m en esta cita? Mismo médico, o misma especialidad que la cita. */
+/** Un medicamento se puede pedir en varias consultas: «Neurología, Medicina general». */
+const consultas = (recetaEn) => String(recetaEn || '').split(/\s*[,;]\s*/).map((x) => x.trim()).filter(Boolean);
 function vaEnCita(m, c) {
-  if (m.medicoId && c.medicoId) return m.medicoId === c.medicoId;
-  const esp = m.recetaEn || medico(m.medicoId)?.especialidad || '';
-  return coincidenEsp(esp, `${c.motivo || ''} ${medico(c.medicoId)?.especialidad || ''}`);
+  if (m.medicoId && m.medicoId === c.medicoId) return true;
+  const lista = consultas(m.recetaEn);
+  if (!lista.length && medico(m.medicoId)?.especialidad) lista.push(medico(m.medicoId).especialidad);
+  const texto = `${c.motivo || ''} ${medico(c.medicoId)?.especialidad || ''}`;
+  return lista.some((e) => coincidenEsp(e, texto));
 }
 const sinConsulta = (m) => m.activo !== false && m.necesitaReceta && !m.recetaEn && !m.medicoId;
 function opcionesConsulta(perfilId) {
@@ -1403,10 +1407,10 @@ function formMed(id, perfilInicial) {
       <div class="t-chico">Siempre aparece en su Google Calendar. Aquí eliges si además le llega por WhatsApp o correo.</div></div>
     <label class="check"><input type="checkbox" id="mRec" ${m.necesitaReceta ? 'checked' : ''}>Necesita receta: recordarme pedirla en la cita</label>
     <div id="mMedCaja" style="display:flex;flex-direction:column;gap:.5rem">
-    <label class="campo">¿En qué consulta se pide? (especialidad) *<input id="mRecEn" value="${esc(m.recetaEn || '')}" placeholder="Medicina interna"></label>
+    <label class="campo">¿En qué consultas se pide? (especialidad) *<input id="mRecEn" value="${esc(m.recetaEn || '')}" placeholder="Medicina interna"></label>
     <div class="chips">${opcionesConsulta(m.perfilId).map((o) => `<button type="button" class="chip" data-recen="${esc(o)}">${esc(o)}</button>`).join('')}</div>
     <label class="campo">¿Qué médico la receta? (opcional)<select id="mMedico"><option value="">— Cualquier médico de esa especialidad —</option>${[...S.medicos].sort(porNombre).map((x) => `<option value="${esc(x.id)}" ${x.id === m.medicoId ? 'selected' : ''}>${esc(x.nombre)}${x.especialidad ? ` (${esc(x.especialidad)})` : ''}</option>`).join('')}</select></label>
-    <div class="t-chico">Si no eliges la consulta, no aparecerá en «Pedir receta de» de ninguna cita.</div></div>
+    <div class="t-chico">Puedes elegir varias (por ejemplo, el especialista y Medicina general): saldrá en «Pedir receta de» de cada una. Si no eliges ninguna, no aparecerá en ninguna cita.</div></div>
     <label class="check"><input type="checkbox" id="mAct" ${m.activo !== false ? 'checked' : ''}>Tratamiento activo</label>
     ${o && !calendarioAuto() ? `<button type="button" class="btn ancho" id="mAlarma">${I('alarma')}Alarmas en mi calendario (.ics)</button>` : ''}
     <div class="error" id="mErr"></div>
@@ -1504,7 +1508,20 @@ function formMed(id, perfilInicial) {
     pintarExist();
     const verMedico = () => { $('#mMedCaja', h).style.display = $('#mRec', h).checked ? '' : 'none'; };
     $('#mRec', h).onchange = verMedico; verMedico();
-    $$('[data-recen]', h).forEach((b) => b.onclick = () => { $('#mRecEn', h).value = b.dataset.recen; });
+    // Se pueden elegir varias consultas (el especialista y Medicina general, por ejemplo)
+    const pintarRecEn = () => {
+      const l = consultas($('#mRecEn', h).value).map((x) => x.toLowerCase());
+      $$('[data-recen]', h).forEach((b) => b.classList.toggle('on', l.includes(b.dataset.recen.toLowerCase())));
+    };
+    $$('[data-recen]', h).forEach((b) => b.onclick = () => {
+      const l = consultas($('#mRecEn', h).value);
+      const i = l.findIndex((x) => x.toLowerCase() === b.dataset.recen.toLowerCase());
+      if (i >= 0) l.splice(i, 1); else l.push(b.dataset.recen);
+      $('#mRecEn', h).value = l.join(', ');
+      pintarRecEn();
+    });
+    $('#mRecEn', h).addEventListener('input', pintarRecEn);
+    pintarRecEn();
     $('#mMedico', h).addEventListener('change', () => { if (!$('#mRecEn', h).value) $('#mRecEn', h).value = medico($('#mMedico', h).value)?.especialidad || ''; });
     $('#mHoras', h).addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { m.horarios.splice(+b.dataset.quitar, 1); pintarHoras(); } });
     $('#mAgregar', h).onclick = () => { const v = $('#mHora', h).value; if (v && !m.horarios.includes(v)) { m.horarios.push(v); pintarHoras(); } };
