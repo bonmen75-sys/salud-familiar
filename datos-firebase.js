@@ -265,6 +265,23 @@ export function crearDatos(config) {
       return ref.id;
     },
 
+    /** Reemplaza el archivo de un documento (al agregar páginas) y actualiza sus datos. */
+    reemplazarArchivo(fid, d, bytes, extra) {
+      const b = writeBatch(db);
+      let n = 0;
+      for (let i = 0; i < bytes.length; i += TAM_PARTE) n++;
+      for (let k = 0, i = 0; i < bytes.length; i += TAM_PARTE, k++) {
+        b.set(doc(db, 'familias', fid, 'documentos', d.id, 'partes', String(k)),
+          { n: k, datos: Bytes.fromUint8Array(bytes.subarray(i, i + TAM_PARTE)) });
+      }
+      for (let k = n; k < (d.partes || 0); k++) b.delete(doc(db, 'familias', fid, 'documentos', d.id, 'partes', String(k)));
+      b.update(doc(col(fid, 'documentos'), d.id), { ...extra, tamano: bytes.length, partes: n });
+      return b.commit();
+    },
+
+    /** Cambia título, tipo, fecha, notas o familiar sin volver a subir el archivo. */
+    actualizarDocumento(fid, id, campos) { return updateDoc(doc(col(fid, 'documentos'), id), campos); },
+
     async bajarDocumento(fid, d) {
       const s = await getDocs(query(collection(db, 'familias', fid, 'documentos', d.id, 'partes'), orderBy('n')));
       if (s.size < (d.partes || 0)) throw new Error('El documento aún no termina de sincronizarse. Intenta más tarde.');

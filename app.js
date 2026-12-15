@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.6';
+const VERSION = '1.6.7';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -1665,67 +1665,155 @@ async function comprimirImagen(file) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/** Une varias fotos en un solo archivo (una tras otra) y devuelve el tamaño de cada página. */
+function unirFotos(fotos) {
+  const total = new Uint8Array(fotos.reduce((a, f) => a + f.length, 0));
+  let pos = 0;
+  for (const f of fotos) { total.set(f, pos); pos += f.length; }
+  return { bytes: total, paginas: fotos.map((f) => f.length) };
+}
+/** Separa las páginas de un documento de varias fotos. */
+function partirFotos(bytes, paginas) {
+  const res = []; let pos = 0;
+  for (const n of paginas) { res.push(bytes.subarray(pos, pos + n)); pos += n; }
+  return res;
+}
+
 function formDocumento(perfilInicial) {
-  let archivo = null;
+  const archivos = []; // varias hojas: cada foto es una página, en el orden en que se agregan
   abrirHoja('Nuevo documento', `<label class="campo">Familiar *<select id="gPer">${opcionesPerfiles(perfilInicial || S.filtro || S.perfiles[0]?.id)}</select></label>
     <div class="rejilla"><label class="campo">Tipo<select id="gTip">${TIPOS_DOC.map((t) => `<option>${t}</option>`).join('')}</select></label>
       <label class="campo">Fecha<input id="gFec" type="date" value="${aInputFecha(Date.now())}"></label></div>
     <label class="campo">Título<input id="gTit" placeholder="Biometría hemática"></label>
     <label class="campo">Notas<textarea id="gNot"></textarea></label>
     <div class="fila envolver">
-      <label class="btn crece" style="cursor:pointer">${I('camara')}Tomar foto<input id="gCam" type="file" accept="image/*" capture="environment" class="oculto"></label>
-      <label class="btn crece" style="cursor:pointer">${I('clip')}Foto o PDF<input id="gArc" type="file" accept="image/*,application/pdf" class="oculto"></label></div>
-    <div id="gPrev" class="t-chico">Las fotos se comprimen solas. Máximo 6 MB.</div>
+      <label class="btn crece" style="cursor:pointer">${I('camara')}<span id="gCamTxt">Tomar foto</span><input id="gCam" type="file" accept="image/*" capture="environment" class="oculto"></label>
+      <label class="btn crece" style="cursor:pointer">${I('clip')}Fotos o PDF<input id="gArc" type="file" accept="image/*,application/pdf" multiple class="oculto"></label></div>
+    <div id="gPrev" class="t-chico">Si la receta o el estudio tiene varias hojas, agrega una foto de cada una: quedan juntas en un solo documento. Las fotos se comprimen solas; máximo 6 MB en total.</div>
     <div class="error" id="gErr"></div>
     <button class="btn pri ancho" id="gOk">${I('ok')}Guardar</button>`, (h) => {
+    const pintar = () => {
+      const pdf = archivos.some((f) => f.type === 'application/pdf');
+      $('#gCamTxt', h).textContent = archivos.length ? 'Otra foto' : 'Tomar foto';
+      if (!archivos.length) return;
+      const aviso2 = pdf && archivos.length > 1 ? '<div class="error">Un PDF se sube solo: quita las demás hojas o el PDF.</div>'
+        : `<div>${pdf ? 'PDF listo para guardar' : archivos.length === 1 ? '1 foto. Puedes agregar más hojas al mismo documento.' : archivos.length + ' hojas en un solo documento'}</div>`;
+      $('#gPrev', h).innerHTML = aviso2 + `<div class="fila" style="gap:.5rem;overflow-x:auto;padding:.3rem 0">${archivos.map((f, i) => `
+        <div style="position:relative;flex:0 0 auto">
+          ${f.type.startsWith('image/') ? `<img alt="Hoja ${i + 1}" src="${URL.createObjectURL(f)}" style="width:84px;height:112px;object-fit:cover;border-radius:10px">`
+            : `<div class="caja" style="width:84px;height:112px;display:flex;align-items:center;justify-content:center">${I('doc')}PDF</div>`}
+          <span style="position:absolute;left:0;bottom:0;background:#0009;color:#fff;padding:0 .4rem;border-radius:0 8px 0 10px">${i + 1}</span>
+          <button class="btn chico" data-quitar="${i}" style="position:absolute;top:2px;right:2px;padding:.1rem .4rem;background:#0009;color:#fff;border:0">✕</button>
+        </div>`).join('')}</div>`;
+      $$('[data-quitar]', h).forEach((b) => b.onclick = () => { archivos.splice(Number(b.dataset.quitar), 1); pintar(); });
+    };
     const elegir = (inp) => inp.onchange = () => {
-      archivo = inp.files[0] || null;
-      if (!archivo) return;
-      if (archivo.type.startsWith('image/')) $('#gPrev', h).innerHTML = `<div class="visor"><img alt="Vista previa" src="${URL.createObjectURL(archivo)}"></div>`;
-      else $('#gPrev', h).innerHTML = `<div class="caja">${I('doc')} ${esc(archivo.name)} · ${(archivo.size / 1048576).toFixed(1)} MB</div>`;
-      if (!$('#gTit', h).value) $('#gTit', h).value = archivo.name.replace(/\.[^.]+$/, '').slice(0, 60);
+      for (const f of inp.files) archivos.push(f);
+      inp.value = '';
+      if (archivos[0] && !$('#gTit', h).value) $('#gTit', h).value = archivos[0].name.replace(/\.[^.]+$/, '').slice(0, 60);
+      pintar();
     };
     elegir($('#gCam', h)); elegir($('#gArc', h));
     $('#gOk', h).onclick = async () => {
       const err = $('#gErr', h);
       if (!$('#gPer', h).value) { err.textContent = 'Elige el familiar.'; return; }
-      if (!archivo) { err.textContent = 'Toma una foto o elige un archivo.'; return; }
+      if (!archivos.length) { err.textContent = 'Toma una foto o elige un archivo.'; return; }
       $('#gOk', h).disabled = true; $('#gOk', h).textContent = 'Guardando…';
       try {
-        let bytes, mime;
-        if (archivo.type.startsWith('image/')) { bytes = await comprimirImagen(archivo); mime = 'image/jpeg'; }
-        else if (archivo.type === 'application/pdf') { bytes = new Uint8Array(await archivo.arrayBuffer()); mime = 'application/pdf'; }
-        else throw new Error('Solo fotos o PDF.');
-        if (bytes.length > MAX_ARCHIVO) throw new Error(`El archivo pesa ${(bytes.length / 1048576).toFixed(1)} MB; el máximo es 6 MB.`);
-        D.subirDocumento(S.fid, conCuentas({ perfilId: $('#gPer', h).value, tipo: $('#gTip', h).value, titulo: $('#gTit', h).value.trim(), fecha: deInputs($('#gFec', h).value), notas: $('#gNot', h).value.trim(), mime }), bytes);
+        let bytes, mime, paginas = [];
+        if (archivos.every((f) => f.type.startsWith('image/'))) {
+          const fotos = [];
+          for (const f of archivos) fotos.push(await comprimirImagen(f));
+          ({ bytes } = unirFotos(fotos)); mime = 'image/jpeg';
+          if (fotos.length > 1) paginas = fotos.map((f) => f.length);
+        } else if (archivos.length === 1 && archivos[0].type === 'application/pdf') {
+          bytes = new Uint8Array(await archivos[0].arrayBuffer()); mime = 'application/pdf';
+        } else throw new Error(archivos.length > 1 ? 'Para juntar varias hojas usa solo fotos (un PDF se sube solo).' : 'Solo fotos o PDF.');
+        if (bytes.length > MAX_ARCHIVO) throw new Error(`El documento pesaría ${(bytes.length / 1048576).toFixed(1)} MB; el máximo es 6 MB. Usa menos hojas o súbelas en otro documento.`);
+        D.subirDocumento(S.fid, conCuentas({ perfilId: $('#gPer', h).value, tipo: $('#gTip', h).value, titulo: $('#gTit', h).value.trim(), fecha: deInputs($('#gFec', h).value), notas: $('#gNot', h).value.trim(), mime, paginas }), bytes);
         await cerrarHoja(); aviso('Documento guardado');
       } catch (e) { err.textContent = e.message; $('#gOk', h).disabled = false; $('#gOk', h).textContent = 'Guardar'; }
     };
   });
 }
 
+/** Cambia título, tipo, fecha, notas o familiar sin volver a subir el archivo. */
+function editarDocumento(d) {
+  abrirHoja('Editar documento', `<label class="campo">Familiar<select id="ePer">${opcionesPerfiles(d.perfilId)}</select></label>
+    <div class="rejilla"><label class="campo">Tipo<select id="eTip">${TIPOS_DOC.map((t) => `<option ${t === d.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="campo">Fecha<input id="eFec" type="date" value="${aInputFecha(d.fecha || Date.now())}"></label></div>
+    <label class="campo">Título<input id="eTit" value="${esc(d.titulo || '')}"></label>
+    <label class="campo">Notas<textarea id="eNot">${esc(d.notas || '')}</textarea></label>
+    <button class="btn pri ancho" id="eOk">${I('ok')}Guardar</button>`, (h) => {
+    $('#eOk', h).onclick = async () => {
+      const campos = conCuentas({ perfilId: $('#ePer', h).value, tipo: $('#eTip', h).value, fecha: deInputs($('#eFec', h).value), titulo: $('#eTit', h).value.trim(), notas: $('#eNot', h).value.trim() });
+      D.actualizarDocumento(S.fid, d.id, campos).catch((e) => aviso(traducirError(e)));
+      await cerrarHoja(); aviso('Documento actualizado');
+    };
+  });
+}
+
 function verDocumento(id) {
   const d = S.documentos.find((x) => x.id === id); if (!d) return;
-  let url = null, blob = null;
-  abrirHoja(d.titulo || d.tipo, `<div class="t-chico">${esc([d.tipo, nombreDe(d.perfilId), fmtFecha(d.fecha)].join(' · '))}</div>
+  const varias = (d.paginas || []).length > 1;
+  const esFoto = (d.mime || '').startsWith('image/');
+  let url = null, blob = null, partes = [];
+  abrirHoja(d.titulo || d.tipo, `<div class="t-chico">${esc([d.tipo, nombreDe(d.perfilId), fmtFecha(d.fecha), varias ? d.paginas.length + ' páginas' : ''].filter(Boolean).join(' · '))}</div>
     ${d.notas ? `<div class="caja">${esc(d.notas)}</div>` : ''}
     <div id="vCont" class="visor"><div class="vacio">Cargando…</div></div>
-    <div class="fila envolver"><button class="btn crece" id="vAbrir" disabled>${I('abrir')}Abrir</button><button class="btn crece" id="vComp" disabled>${I('compartir')}Compartir</button><button class="btn peligro crece" id="vBorrar">${I('borrar')}Borrar</button></div>`, async (h) => {
+    ${esFoto ? `<div class="fila envolver">
+      <label class="btn crece" style="cursor:pointer">${I('camara')}+ Página con foto<input id="vCam" type="file" accept="image/*" capture="environment" class="oculto"></label>
+      <label class="btn crece" style="cursor:pointer">${I('clip')}+ Página de galería<input id="vGal" type="file" accept="image/*" multiple class="oculto"></label></div>` : ''}
+    <div class="fila envolver"><button class="btn crece" id="vAbrir" disabled>${I('abrir')}${varias ? 'Abrir / imprimir' : 'Abrir'}</button><button class="btn crece" id="vComp" disabled>${I('compartir')}Compartir</button>
+      <button class="btn crece" id="vEditar">${I('editar')}Editar</button><button class="btn peligro crece" id="vBorrar">${I('borrar')}Borrar</button></div>`, async (h) => {
     $('#vBorrar', h).onclick = async () => {
       await cerrarHoja();
       if (await confirmar('¿Borrar documento?', `Se borrará «${d.titulo || d.tipo}» para toda la familia.`)) { D.borrarDocumento(S.fid, d); aviso('Documento borrado'); }
     };
+    $('#vEditar', h).onclick = async () => { await cerrarHoja(); editarDocumento(d); };
+    // Agregar páginas: se suman al final del documento
+    const agregar = (inp) => { if (inp) inp.onchange = async () => {
+      const nuevos = [...inp.files]; inp.value = '';
+      if (!nuevos.length) return;
+      try {
+        aviso('Agregando…');
+        const actual = await D.bajarDocumento(S.fid, d);
+        const antes = (d.paginas || []).length ? partirFotos(actual, d.paginas) : [actual];
+        const fotos = [...antes];
+        for (const f of nuevos) fotos.push(await comprimirImagen(f));
+        const { bytes, paginas } = unirFotos(fotos);
+        if (bytes.length > MAX_ARCHIVO) throw new Error(`El documento pesaría ${(bytes.length / 1048576).toFixed(1)} MB; el máximo es 6 MB.`);
+        await D.reemplazarArchivo(S.fid, d, bytes, { mime: 'image/jpeg', paginas });
+        await cerrarHoja(); aviso(nuevos.length === 1 ? 'Página agregada' : `${nuevos.length} páginas agregadas`);
+      } catch (e) { aviso(traducirError(e)); }
+    }; };
+    agregar($('#vCam', h)); agregar($('#vGal', h));
     try {
       const bytes = await D.bajarDocumento(S.fid, d);
-      blob = new Blob([bytes], { type: d.mime }); url = URL.createObjectURL(blob);
-      $('#vCont', h).innerHTML = d.mime.startsWith('image/') ? `<img alt="${esc(d.titulo)}" src="${url}">` : `<div class="caja">${I('doc')} Documento PDF · ${(bytes.length / 1048576).toFixed(1)} MB. Toca «Abrir» para verlo.</div>`;
+      const nombre = nombreArchivo(d.titulo || d.tipo);
+      if (varias) {
+        partes = partirFotos(bytes, d.paginas).map((p) => new Blob([p], { type: 'image/jpeg' }));
+        const urls = partes.map((b) => URL.createObjectURL(b));
+        $('#vCont', h).innerHTML = urls.map((u, i) => `<img alt="Página ${i + 1}" src="${u}" style="margin-bottom:.5rem">`).join('');
+        // Abrir: una página con todas las hojas, lista para imprimir o guardar como PDF
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(d.titulo || d.tipo)}</title><style>body{margin:0}img{width:100%;display:block;page-break-after:always}</style></head><body>${urls.map((u) => `<img src="${u}">`).join('')}</body></html>`;
+        $('#vAbrir', h).onclick = () => { const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank'); if (!w) aviso('Permite ventanas emergentes para abrirlo'); };
+        $('#vComp', h).onclick = async () => {
+          const files = partes.map((b, i) => new File([b], `${nombre} (${i + 1}).jpg`, { type: 'image/jpeg' }));
+          if (navigator.canShare?.({ files })) { try { await navigator.share({ files, title: d.titulo }); } catch { /* cancelado */ } }
+          else files.forEach((f) => descargar(f.name, f));
+        };
+      } else {
+        blob = new Blob([bytes], { type: d.mime }); url = URL.createObjectURL(blob);
+        $('#vCont', h).innerHTML = esFoto ? `<img alt="${esc(d.titulo)}" src="${url}">` : `<div class="caja">${I('doc')} Documento PDF · ${(bytes.length / 1048576).toFixed(1)} MB. Toca «Abrir» para verlo.</div>`;
+        $('#vAbrir', h).onclick = () => { const w = window.open(url, '_blank'); if (!w) descargar(`${nombre}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, blob); };
+        $('#vComp', h).onclick = async () => {
+          const f = new File([blob], `${nombre}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, { type: d.mime });
+          if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f], title: d.titulo }); } catch { /* cancelado */ } }
+          else descargar(f.name, blob);
+        };
+      }
       $('#vAbrir', h).disabled = false; $('#vComp', h).disabled = false;
-      $('#vAbrir', h).onclick = () => { const w = window.open(url, '_blank'); if (!w) descargar(`${nombreArchivo(d.titulo || d.tipo)}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, blob); };
-      $('#vComp', h).onclick = async () => {
-        const f = new File([blob], `${nombreArchivo(d.titulo || d.tipo)}${d.mime === 'application/pdf' ? '.pdf' : '.jpg'}`, { type: d.mime });
-        if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f], title: d.titulo }); } catch { /* cancelado */ } }
-        else descargar(f.name, blob);
-      };
     } catch (e) { $('#vCont', h).innerHTML = `<div class="error">${esc(traducirError(e))}</div>`; }
   });
 }

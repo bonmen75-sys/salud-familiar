@@ -128,6 +128,13 @@ export function crearDatosPrueba() {
       const bin = atob(bd.archivos[d.id] || '');
       return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
     },
+    async reemplazarArchivo(fid, d, bytes, extra) {
+      let bin = '';
+      for (let k = 0; k < bytes.length; k += 8192) bin += String.fromCharCode(...bytes.subarray(k, k + 8192));
+      bd.archivos[d.id] = btoa(bin);
+      Object.assign(bd.familias[fid].documentos[d.id], extra, { tamano: bytes.length }); grabar(); emitir();
+    },
+    async actualizarDocumento(fid, id, campos) { Object.assign(bd.familias[fid].documentos[id], campos); grabar(); emitir(); },
     borrarDocumento(fid, d) { delete bd.archivos[d.id]; delete bd.familias[fid].documentos[d.id]; grabar(); },
     COLECCIONES_PERSONALES: ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
   };

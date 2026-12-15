@@ -168,7 +168,8 @@ service cloud.firestore {
         match /partes/{n} {
           allow read: if coleccion == 'documentos'
             && (esAdmin(fid) || (esMiembro(fid) && suyo(get(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
-          allow create: if coleccion == 'documentos'
+          // create y update: al agregar páginas a un documento se reescriben sus partes
+          allow create, update: if coleccion == 'documentos'
             && (esAdmin(fid) || (esMiembro(fid) && suyo(getAfter(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
           allow delete: if coleccion == 'documentos'
             && (esAdmin(fid) || (esMiembro(fid) && suyo(get(/databases/$(database)/documents/familias/$(fid)/documentos/$(id)).data)));
