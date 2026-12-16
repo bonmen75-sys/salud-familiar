@@ -279,6 +279,23 @@ export function crearDatos(config) {
       return b.commit();
     },
 
+    /** Restaurar: lee los ids que ya existen en una colección (del servidor). */
+    async idsDe(fid, coleccion) { return new Set((await getDocs(col(fid, coleccion))).docs.map((d) => d.id)); },
+    /** Restaurar: guarda un registro con su mismo id (y el archivo, si es documento). */
+    async restaurar(fid, coleccion, id, datos, bytes) {
+      const b = writeBatch(db);
+      const limpio = { ...datos }; delete limpio.id;
+      if (bytes) {
+        let n = 0;
+        for (let k = 0, i = 0; i < bytes.length; i += TAM_PARTE, k++, n++) {
+          b.set(doc(db, 'familias', fid, coleccion, id, 'partes', String(k)), { n: k, datos: Bytes.fromUint8Array(bytes.subarray(i, i + TAM_PARTE)) });
+        }
+        Object.assign(limpio, { partes: n, tamano: bytes.length });
+      }
+      b.set(doc(col(fid, coleccion), id), limpio);
+      return b.commit();
+    },
+
     /** Cambia título, tipo, fecha, notas o familiar sin volver a subir el archivo. */
     actualizarDocumento(fid, id, campos) { return updateDoc(doc(col(fid, 'documentos'), id), campos); },
 

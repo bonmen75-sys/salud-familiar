@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.7';
+const VERSION = '1.6.8';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -1209,6 +1209,8 @@ VISTAS.ajustes = () => {
       <div class="tarjeta" style="display:flex;flex-direction:column;gap:.5rem">
         <div class="t-chico">Descarga toda la información (familiares, citas, medicamentos, tomas, mediciones, vacunas, gastos y médicos) en un archivo de Excel.</div>
         <button class="btn chico" data-acc="exportarExcel">${I('bajar')}Exportar todo a Excel</button>
+        ${S.esAdmin ? `<div class="t-chico">Respaldo automático: cada noche en el servidor (30 días) y cada domingo por correo al administrador.</div>
+        <label class="btn chico" style="cursor:pointer">${I('abrir')}Restaurar desde respaldo<input type="file" accept=".json,.gz,application/json,application/gzip" class="oculto" data-cambio="restaurar"></label>` : ''}
       </div>
       <div class="t-seccion">Instalar en el celular</div>
       <div class="tarjeta t-chico" style="font-size:.9rem">
@@ -1663,6 +1665,37 @@ async function comprimirImagen(file) {
   cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
   const blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82));
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+/** Recupera lo que falte desde un respaldo (el .json del correo semanal o un .json.gz diario del servidor). */
+async function restaurarRespaldo(archivo) {
+  let r;
+  try {
+    let datos = new Uint8Array(await archivo.arrayBuffer());
+    if (datos[0] === 0x1f && datos[1] === 0x8b) datos = new Uint8Array(await new Response(new Blob([datos]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    r = JSON.parse(new TextDecoder().decode(datos));
+    if (r.app !== 'Salud Familiar' || !r.colecciones) throw new Error();
+  } catch { aviso('Ese archivo no es un respaldo de Salud Familiar'); return; }
+  if (!await confirmar('¿Restaurar desde este respaldo?', 'Solo se recupera lo que falte (lo que se haya borrado). No se cambia ni se borra nada de lo que ya existe.', 'Restaurar')) return;
+  aviso('Restaurando…');
+  const deB64 = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
+  const aValor = (v) => Array.isArray(v) ? v.map(aValor) : v && typeof v === 'object' ? (Object.keys(v).length === 1 && v._bytes ? deB64(v._bytes) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, aValor(x)]))) : v;
+  let n = 0;
+  try {
+    for (const [c, lista] of Object.entries(r.colecciones)) {
+      const hay = await D.idsDe(S.fid, c);
+      for (const o of lista) {
+        if (!o.id || hay.has(o.id)) continue;
+        if (c === 'documentos') {
+          const b64 = r.archivos?.[o.id];
+          if (!b64) continue; // el respaldo del correo no trae las fotos
+          await D.restaurar(S.fid, c, o.id, aValor(o), deB64(b64));
+        } else await D.restaurar(S.fid, c, o.id, aValor(o));
+        n++;
+      }
+    }
+    aviso(n ? `Se recuperaron ${n} registros` : 'No faltaba nada: todo está completo');
+  } catch (e) { aviso(traducirError(e)); }
 }
 
 /** Une varias fotos en un solo archivo (una tras otra) y devuelve el tamaño de cada página. */
@@ -2330,6 +2363,9 @@ document.addEventListener('change', (e) => {
     if (m && el.value) { guardarReg('medicamentos', m.id, { ...m, recetaEn: el.value }); aviso(`${m.nombre}: se pide en ${el.value}`); }
   } else if (t === 'aprobarCelulares') {
     D.configurarCelulares(S.fid, el.checked, S.familia?.maxCelulares || 2).catch((e) => aviso(traducirError(e)));
+  } else if (t === 'restaurar') {
+    const f = el.files[0]; el.value = '';
+    if (f) restaurarRespaldo(f);
   } else if (t === 'temaHora') {
     if (el.value) { LS.set(el.dataset.id, el.value); aplicarApariencia(); pintarVista(); }
   } else if (t === 'verInactivos') {

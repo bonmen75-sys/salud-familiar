@@ -78,6 +78,18 @@ service cloud.firestore {
         && request.resource.data.duenos == resource.data.duenos;
     }
 
+    // Actualización de la app: solo la descargan cuentas que ya están en una familia; la sube GitHub Actions
+    function enAlgunaFamilia() {
+      return exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('familiaId', null) != null;
+    }
+    match /sistema/apk {
+      allow read: if autenticado() && enAlgunaFamilia();
+      match /partes/{n} {
+        allow read: if autenticado() && enAlgunaFamilia();
+      }
+    }
+
     // Datos públicos del sistema (clave de Google Maps, limitada en Google Cloud): todos leen, solo los dueños cambian
     match /sistema/publico {
       allow read: if autenticado();

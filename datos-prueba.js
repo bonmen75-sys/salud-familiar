@@ -134,6 +134,8 @@ export function crearDatosPrueba() {
       bd.archivos[d.id] = btoa(bin);
       Object.assign(bd.familias[fid].documentos[d.id], extra, { tamano: bytes.length }); grabar(); emitir();
     },
+    async idsDe(fid, c) { return new Set(Object.keys(bd.familias[fid][c] || {})); },
+    async restaurar(fid, c, id, datos) { const l = { ...datos }; delete l.id; bd.familias[fid][c][id] = l; grabar(); emitir(); },
     async actualizarDocumento(fid, id, campos) { Object.assign(bd.familias[fid].documentos[id], campos); grabar(); emitir(); },
     borrarDocumento(fid, d) { delete bd.archivos[d.id]; delete bd.familias[fid].documentos[d.id]; grabar(); },
     COLECCIONES_PERSONALES: ['citas', 'medicamentos', 'mediciones', 'documentos', 'tomas', 'vacunas', 'gastos']
