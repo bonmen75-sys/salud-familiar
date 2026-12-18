@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.8';
+const VERSION = '1.6.9';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -547,6 +547,7 @@ function revisarAvisos() {
     if (c.estado !== 'Programada' || !aplica(c.perfilId)) continue;
     for (const min of c.avisos || []) {
       const t = c.fecha - min * 6e4, k = `c_${c.id}_${min}`;
+      if ((c.avisosVistos || []).includes(`${c.fecha}_${min}`)) continue; // ya le dieron «Entendido» en un celular
       if (t <= ahora && t > ahora - ventana && !hechos.has(k)) {
         nuevos.push(k);
         notificar(`Cita de ${nombreDe(c.perfilId)}`, [fmtFechaHora(c.fecha), c.motivo, c.lugar].filter(Boolean).join(' · '), k);
