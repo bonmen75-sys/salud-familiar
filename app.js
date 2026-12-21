@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.6.9';
+const VERSION = '1.7.0';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -1795,6 +1795,7 @@ function verDocumento(id) {
   abrirHoja(d.titulo || d.tipo, `<div class="t-chico">${esc([d.tipo, nombreDe(d.perfilId), fmtFecha(d.fecha), varias ? d.paginas.length + ' páginas' : ''].filter(Boolean).join(' · '))}</div>
     ${d.notas ? `<div class="caja">${esc(d.notas)}</div>` : ''}
     <div id="vCont" class="visor"><div class="vacio">Cargando…</div></div>
+    ${esFoto ? `<button class="btn" id="vMeds" disabled style="width:100%">💊 Sacar medicamentos de esta receta</button>` : ''}
     ${esFoto ? `<div class="fila envolver">
       <label class="btn crece" style="cursor:pointer">${I('camara')}+ Página con foto<input id="vCam" type="file" accept="image/*" capture="environment" class="oculto"></label>
       <label class="btn crece" style="cursor:pointer">${I('clip')}+ Página de galería<input id="vGal" type="file" accept="image/*" multiple class="oculto"></label></div>` : ''}
@@ -1848,7 +1849,123 @@ function verDocumento(id) {
         };
       }
       $('#vAbrir', h).disabled = false; $('#vComp', h).disabled = false;
+      const vm = $('#vMeds', h);
+      if (vm) { vm.disabled = false; vm.onclick = async () => { const fotos = varias ? partes : [blob]; await cerrarHoja(); medsDeReceta(d, fotos); }; }
     } catch (e) { $('#vCont', h).innerHTML = `<div class="error">${esc(traducirError(e))}</div>`; }
+  });
+}
+
+// ======================================================================= Sacar medicamentos de una receta (foto)
+// El texto se lee en el navegador (Tesseract, sin enviar la foto a nadie) y se reconoce «una tableta cada 24 horas
+// durante 30 días». Igual que en la app: siempre se revisa antes de guardar.
+
+let tesseract = null;
+function cargarTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!tesseract) tesseract = new Promise((ok, mal) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    sc.onload = () => ok(window.Tesseract);
+    sc.onerror = () => { tesseract = null; mal(new Error('No se pudo cargar el lector de recetas (revisa tu internet).')); };
+    document.head.appendChild(sc);
+  });
+  return tesseract;
+}
+
+const FORMAS_REC = 'TABLETA|CAPSULA|GRAGEA|COMPRIMIDO|MILILITRO|ML|GOTA|APLICACION|SOBRE|AMPOLLETA|AMPULA|INHALACION|DISPARO|PARCHE|CUCHARADITA|CUCHARADA|SUPOSITORIO|OVULO|UNIDAD|PIEZA|INYECCION';
+/** Mismo reconocimiento que la app (LectorReceta.kt). */
+function analizarReceta(texto) {
+  const t = String(texto).normalize('NFD').replace(/\p{M}+/gu, '').toUpperCase().replace(/\s+/g, ' ');
+  const CADA = /CADA\s+(\d{1,3})\s*(?:HORAS|HORA|HRS|HR|H)\b(?:\s*\(\s*S\s*\))?(?:.{0,20}?(?:DURANTE|POR)\s+(\d{1,3})\s*(DIA|SEMANA|MES))?/g;
+  const CANT = new RegExp(`(UNA Y MEDIA|UNO Y MEDIO|UNA|UNO|MEDIA|MEDIO|DOS|TRES|CUATRO|CINCO|\\d+(?:[.,/]\\d+)?)\\s*(?:\\(\\s*[OA]\\s*\\)\\s*)?(${FORMAS_REC})\\w*`, 'g');
+  const COD = /(?<!\S)\d{3,5}\s+([A-Z][A-Z ]{2,})/g;
+  const CORTE = /[.,:;(]|\s(?:TABLETAS?|CAPSULAS?|GRAGEAS?|SOLUCION|SUSPENSION|JARABE|CREMA|UNGUENTO|COMPRIMIDOS?|CADA|ENVASE|FRASCO|AMPOLLETAS?|GOTAS|DE LIBERACION|INYECTABLE|OFTALMICA|POLVO)\b/;
+  const NYD = /([A-Z]{4,}(?:\s+[A-Z]{3,})?)\s+(\d+(?:[.,]\d+)?)\s*(MG|MCG|G|ML|UI)\b/g;
+  const CONC = /(\d+(?:[.,]\d+)?)\s*(MG|MCG|G|ML|UI|%)\b/;
+  const NO_NOM = ['CONTIENE', 'ENVASE', 'EQUIVALENTE', 'CADA', 'TABLETA', 'TABLETAS', 'CANTIDAD', 'SURTIR', 'DURANTE', 'ORAL'];
+  const NO_COD = ['MG', 'MCG', 'ML', 'UI', 'G', 'FECHA', 'PRIMER', 'ENV', 'CON', 'DE'];
+  const CUANTOS = { UNA: '1', UNO: '1', MEDIA: '½', MEDIO: '½', '1/2': '½', 'UNA Y MEDIA': '1½', 'UNO Y MEDIO': '1½', DOS: '2', TRES: '3', CUATRO: '4', CINCO: '5' };
+  const FORMA = { CAPSULA: 'cápsula', COMPRIMIDO: 'tableta', MILILITRO: 'ml', ML: 'ml', APLICACION: 'aplicación', INHALACION: 'inhalación', INYECCION: 'inyección', AMPULA: 'ampolleta', OVULO: 'óvulo', PIEZA: 'unidad' };
+  const res = []; let desde = 0;
+  for (const m of t.matchAll(CADA)) {
+    if (m.index < desde) continue;
+    const v0 = Math.max(desde, m.index - 70);
+    const qs = [...t.slice(v0, m.index).matchAll(CANT)]; const q = qs[qs.length - 1];
+    const tramo = t.slice(desde, q ? v0 + q.index : m.index);
+    desde = m.index + m[0].length;
+    let nombre = '', resto = tramo;
+    const cs = [...tramo.matchAll(COD)].filter((c) => !NO_COD.includes(c[1].trim().split(' ')[0]));
+    if (cs.length) {
+      const c = cs[cs.length - 1]; const crudo = c[1].slice(0, 90); const k = CORTE.exec(crudo);
+      nombre = crudo.slice(0, k ? k.index : crudo.length).trim(); resto = tramo.slice(c.index);
+    }
+    if (nombre.length < 4) nombre = [...tramo.matchAll(NYD)].map((x) => x[1].trim()).filter((w) => !w.split(' ').some((p) => NO_NOM.includes(p))).pop() || '';
+    if (nombre.length < 4) continue;
+    const conc = CONC.exec(resto);
+    const n = parseInt(m[2], 10) || 0;
+    res.push({
+      nombre: nombre.toLowerCase().replace(/^./, (x) => x.toUpperCase()),
+      cantidad: q ? (CUANTOS[q[1]] || q[1].replace(',', '.')) : '',
+      forma: q ? (FORMA[q[2]] || q[2].toLowerCase()) : '',
+      valor: conc ? conc[1].replace(',', '.').replace(/\.0$/, '') : '',
+      unidad: conc ? (conc[2] === 'UI' ? 'UI' : conc[2].toLowerCase()) : '',
+      cadaHoras: Math.min(Math.max(parseInt(m[1], 10) || 24, 1), 168),
+      dias: m[3] === 'SEMANA' ? n * 7 : m[3] === 'MES' ? n * 30 : n
+    });
+  }
+  return res.filter((x, i) => res.findIndex((y) => sinAcento(y.nombre) === sinAcento(x.nombre)) === i);
+}
+
+async function medsDeReceta(d, fotos) {
+  abrirHoja('Medicamentos de la receta', `<div class="t-chico">Para ${esc(nombreDe(d.perfilId))}</div>
+    <div id="rCont"><div class="vacio">Leyendo la receta… <span id="rAv"></span><br><span class="t-chico">La primera vez tarda más: descarga el lector.</span></div></div>`, async (h) => {
+    try {
+      const T = await cargarTesseract();
+      let texto = '';
+      for (let i = 0; i < fotos.length; i++) {
+        const r = await T.recognize(fotos[i], 'spa', { logger: (l) => { const a = $('#rAv', h); if (a && l.status === 'recognizing text') a.textContent = `página ${i + 1} de ${fotos.length} · ${Math.round(l.progress * 100)}%`; } });
+        texto += '\n' + r.data.text;
+      }
+      const propios = S.medicamentos.filter((m) => m.perfilId === d.perfilId && m.activo !== false).map((m) => sinAcento(m.nombre));
+      const lista = analizarReceta(texto).map((m) => ({ ...m, ya: propios.some((p) => p && (p.includes(sinAcento(m.nombre)) || sinAcento(m.nombre).includes(p))) }));
+      if (!lista.length) {
+        $('#rCont', h).innerHTML = '<div class="caja">No encontré medicamentos con indicaciones («una tableta cada 24 horas…»). Si la receta es a mano o la foto salió borrosa, agrégalos en Medicinas.</div>';
+        return;
+      }
+      $('#rCont', h).innerHTML = `<div class="t-chico">Revisa cada dato con la receta en la mano. Lo que no palomees no se agrega.</div>
+        ${lista.map((m, i) => `<div class="tarjeta">
+          <label class="check"><input type="checkbox" class="rSel" data-i="${i}" ${m.ya ? '' : 'checked'}><b>${esc(m.nombre)}</b></label>
+          ${m.ya ? '<div class="t-chico" style="color:var(--rojo)">Ya lo tiene registrado; palomea solo si quieres agregarlo otra vez.</div>' : ''}
+          <label class="campo">Medicamento<input class="rNom" value="${esc(m.nombre)}"></label>
+          <label class="campo">Dosis<input class="rDos" value="${esc(componerDosis(m.cantidad, m.forma, m.valor, m.unidad))}"></label>
+          <div class="rejilla"><label class="campo">Cada (horas)<input class="rCada" type="number" min="1" value="${m.cadaHoras}"></label>
+          <label class="campo">Días (vacío = sin fin)<input class="rDias" type="number" min="1" value="${m.dias || ''}"></label></div></div>`).join('')}
+        <label class="campo">Primera toma del día<input id="rHora" type="time" value="08:00"></label>
+        <label class="check"><input type="checkbox" id="rPend">Todavía no los surto (pendientes de surtir, no suenan hasta surtirlos)</label>
+        <button class="btn primario" id="rOk" style="width:100%">Agregar</button>`;
+      $('#rOk', h).onclick = async () => {
+        const primera = $('#rHora', h).value || '08:00'; const hoy = inicioDia(Date.now()); let n = 0;
+        $$('.tarjeta', $('#rCont', h)).forEach((tj, i) => {
+          if (!$('.rSel', tj).checked) return;
+          const nombre = $('.rNom', tj).value.trim(); if (!nombre) return;
+          const m = lista[i]; const dosis = $('.rDos', tj).value.trim();
+          const misma = dosis === componerDosis(m.cantidad, m.forma, m.valor, m.unidad);
+          const horas = parseInt($('.rCada', tj).value, 10) || 24; const dias = parseInt($('.rDias', tj).value, 10) || 0;
+          const intervalo = horas >= 48 && horas % 24 === 0;
+          guardarReg('medicamentos', null, {
+            perfilId: d.perfilId, nombre, dosis,
+            dosisCantidad: misma ? m.cantidad : '', dosisForma: misma ? m.forma : '', dosisValor: misma ? m.valor : '', dosisUnidad: misma ? m.unidad : '',
+            horarios: horas >= 24 ? [primera] : horariosCada(primera, horas),
+            frecuencia: intervalo ? 'intervalo' : 'diario', dias: [], cadaDias: intervalo ? horas / 24 : 0,
+            inicio: hoy, fin: dias > 0 ? sumarDias(hoy, dias - 1) : 0, indicaciones: '', activo: true, fotoId: d.id,
+            pendienteSurtir: $('#rPend', h).checked ? Date.now() : 0, pausarSinSurtir: true
+          });
+          n++;
+        });
+        if (!n) { aviso('Palomea al menos uno'); return; }
+        await cerrarHoja(); aviso(n === 1 ? 'Se agregó 1 medicamento' : `Se agregaron ${n} medicamentos`);
+      };
+    } catch (e) { $('#rCont', h).innerHTML = `<div class="error">${esc(e.message || traducirError(e))}</div>`; }
   });
 }
 
