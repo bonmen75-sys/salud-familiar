@@ -151,6 +151,15 @@ service cloud.firestore {
         allow read, write: if esMiembro(fid);
       }
 
+      // Ubicación: cada quien la comparte desde su propio celular (documento con su uid) y la puede quitar;
+      // solo los administradores la ven. Nadie puede escribir la ubicación de otra cuenta.
+      match /ubicaciones/{uid} {
+        allow read: if esAdmin(fid) || (esMiembro(fid) && uid == yo());
+        allow create, update: if esMiembro(fid) && uid == yo() && request.resource.data.uid == yo()
+          && request.resource.data.keys().hasOnly(['uid', 'nombre', 'lat', 'lng', 'precision', 'fecha', 'bateria']);
+        allow delete: if (esMiembro(fid) && uid == yo()) || esAdmin(fid);
+      }
+
       // Celulares y navegadores de cada cuenta: «{uid}_{equipo}». Si el grupo pide aprobación,
       // un equipo nuevo se registra «pendiente» y solo un administrador lo aprueba.
       match /dispositivos/{id} {

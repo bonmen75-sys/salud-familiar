@@ -200,6 +200,9 @@ export function crearDatos(config) {
         }
         if (esAdmin) quitarDatos.push(onSnapshot(col(fid, 'dispositivos'), (s) => alCambiar('dispositivos', s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}));
         else alCambiar('dispositivos', []);
+        // Ubicación compartida desde los celulares (solo la ven los administradores)
+        if (esAdmin) quitarDatos.push(onSnapshot(col(fid, 'ubicaciones'), (s) => alCambiar('ubicaciones', s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}));
+        else alCambiar('ubicaciones', []);
         const desde = Date.now() - 30 * 864e5;
         const qTomas = esAdmin ? query(col(fid, 'tomas'), where('registrada', '>=', desde)) : propio('tomas');
         quitarDatos.push(onSnapshot(qTomas, (s) => alCambiar('tomas', s.docs.map((d) => ({ ...d.data(), id: d.id })).filter((t) => t.registrada >= desde)), alError));

@@ -105,7 +105,7 @@ export function crearDatosPrueba() {
     async autorizarCorreo() {}, async quitarAutorizacion() {}, async bloquearFamilia() {},
     escuchar(fid, uid, cb) {
       const o = { fid, uid, cb, rol: null }; oyentes.add(o); setTimeout(emitir, 0);
-      setTimeout(() => { cb('celular', 'aprobado'); cb('dispositivos', []); }, 0);
+      setTimeout(() => { cb('celular', 'aprobado'); cb('dispositivos', []); cb('ubicaciones', []); }, 0);
       return () => oyentes.delete(o);
     },
     guardar(fid, c, id, obj) {

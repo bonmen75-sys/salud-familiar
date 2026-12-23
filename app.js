@@ -4,7 +4,7 @@
  */
 import { firebaseConfig, dominiosPermitidos } from './config.js';
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const AVISO_LEGAL = 'Software propiedad de Bonmen Systems. Prohibida su copia, modificación, ingeniería inversa o distribución sin autorización por escrito.';
 const COLORES = ['#0B5FA5', '#13A89E', '#D97706', '#E11D48', '#7C3AED', '#059669', '#475569'];
 const ESPECIALIDADES = ['Medicina general', 'Laboratorio', 'Dentista', 'Pediatría', 'Cardiología', 'Ginecología', 'Oftalmología', 'Nutrición', 'Estudio de imagen'];
@@ -87,7 +87,7 @@ const MAX_ARCHIVO = 6 * 1024 * 1024;
 const S = {
   usuario: null, cargando: true, fid: null, familia: null, esAdmin: false,
   perfiles: [], medicos: [], citas: [], medicamentos: [], mediciones: [], documentos: [], tomas: [], vacunas: [], gastos: [],
-  celular: 'revisando', dispositivos: [],
+  celular: 'revisando', dispositivos: [], ubicaciones: [],
   vista: 'inicio', param: '', filtro: '', pestanaCitas: 0, buscar: '', verInactivos: false, filtroTipoDoc: '', buscarMedico: ''
 };
 let D = null;
@@ -164,6 +164,7 @@ const P = {
   alarma: 'M17 13h-4v4h-2v-4H7v-2h4V7h2v4h4v2zM19 3h-1V1h-2v2H8V1H6v2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V8h14v11z',
   bajar: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
   doc: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z',
+  ubicacion: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 010-5 2.5 2.5 0 010 5z',
   hospital: 'M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm-1 11h-4v4h-4v-4H6v-4h4V6h4v4h4v4z',
   ajustes: 'M19.14 12.94a7.5 7.5 0 000-1.88l2.03-1.58a.5.5 0 00.12-.61l-1.92-3.32a.5.5 0 00-.59-.22l-2.39.96a7 7 0 00-1.63-.94l-.36-2.54A.5.5 0 0013.92 2h-3.84a.5.5 0 00-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 00-.59.22L2.69 8.48a.5.5 0 00.12.61l2.03 1.58a7.5 7.5 0 000 1.88l-2.03 1.58a.5.5 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.05.24.25.42.5.42h3.84c.25 0 .45-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 00-.12-.61l-2.03-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z',
   info: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z',
@@ -1130,6 +1131,7 @@ VISTAS.mas = () => ({
   titulo: 'Más',
   html: [['medicos', 'hospital', 'Médicos', 'Directorio de médicos y clínicas'], ['docs', 'doc', 'Recetas y estudios', 'Fotos y PDF de cada familiar'],
     ['vacunas', 'ok', 'Vacunas', 'Cartilla de vacunación y refuerzos'], ['gastos', 'copiar', 'Gastos médicos', 'Consultas, medicamentos y estudios por familiar'],
+    ...(S.esAdmin ? [['ubicaciones', 'ubicacion', 'Ubicación de la familia', 'Dónde está quien comparte su ubicación']] : []),
     ['ajustes', 'ajustes', 'Ajustes', 'Avisos, apariencia, respaldo en Excel, grupo familiar, sesión'], ['acerca', 'info', 'Acerca de', 'Bonmen Systems']]
     .map(([r, i, t, s]) => `<article class="tarjeta click" data-ir="${r}"><div class="fila"><span style="color:var(--pri)">${I(i)}</span><div class="crece"><div class="t-titulo">${t}</div><div class="t-chico">${s}</div></div></div></article>`).join('')
 });
@@ -1227,6 +1229,24 @@ VISTAS.ajustes = () => {
       </div>
       <div class="t-seccion">Sesión</div>
       <div class="tarjeta fila envolver"><span class="crece">${esc(S.usuario?.email || '')}</span><button class="btn chico" data-acc="cerrarSesion">Cerrar sesión</button></div>`
+  };
+};
+
+// Ubicación de la familia (solo administradores). Se comparte desde la app Android de cada quien
+// (Ajustes › Compartir mi ubicación); la web solo la muestra.
+VISTAS.ubicaciones = () => {
+  const ahora = Date.now();
+  const hace = (f) => { const m = Math.max(0, Math.floor((ahora - f) / 6e4)); return m < 1 ? 'hace un momento' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.floor(m / 60)} h ${m % 60} min` : fmtFechaHora(f); };
+  const l = [...S.ubicaciones].sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
+  return {
+    titulo: 'Ubicación de la familia', atras: true,
+    html: `<div class="t-chico">Aparece quien activó «Compartir mi ubicación» en Ajustes de la app de su celular. Se actualiza cada 15 minutos.</div>
+      ${!S.esAdmin ? '<div class="vacio">Solo los administradores ven las ubicaciones.</div>' : !l.length ? '<div class="vacio">Nadie está compartiendo su ubicación todavía.</div>' : l.map((u) => `<article class="tarjeta">
+        <div class="fila"><span style="color:var(--pri)">${I('ubicacion')}</span><b class="crece">${esc(u.nombre || 'Sin nombre')}</b>${u.bateria >= 0 ? `<span class="t-chico">🔋 ${u.bateria}%</span>` : ''}</div>
+        <div class="t-chico">${esc(hace(u.fecha))} · precisión ±${Math.round(u.precision || 0)} m</div>
+        ${ahora - u.fecha > 36e5 ? '<div class="t-chico" style="color:var(--rojo)">Lleva más de una hora sin actualizarse: puede estar apagado, sin internet o con ahorro de batería.</div>' : ''}
+        <div class="fila envolver" style="margin-top:.4rem"><a class="btn crece" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lng}">Ver en el mapa</a>
+          <a class="btn crece" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${u.lat},${u.lng}">Cómo llegar</a></div></article>`).join('')}`
   };
 };
 
